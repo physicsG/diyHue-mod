@@ -13,6 +13,7 @@ from functions.colors import convert_rgb_xy, convert_xy
 from functions.entertainment import apply_stop_preference, snapshot_lights
 from HueObjects import StreamEvent
 from services import entertainment_stream
+from lights.protocols import virtual as virtual_protocol
 import paho.mqtt.publish as publish
 import time
 logging = logManager.logger.get_logger(__name__)
@@ -386,11 +387,15 @@ def _entertainmentService(group, user, session):
     last_frame_at = time.monotonic()
     state_updated_at = {}
     non_UDP_update_counter = 0
+    # Virtual lights: one packet per ESP per read with all their members.
+    virtual_out = virtual_protocol.open_stream(lights_v1.values())
     try:
         while bridgeConfig["groups"][group.id_v1].stream["active"]:
             ready, _, _ = select.select([p.stdout], [], [], 1.0)
             now = time.monotonic()
             if not ready:
+                if virtual_out is not None:
+                    virtual_out.send(now)  # keepalive: the ESP leaves streaming after 1.5 s
                 if p.poll() is not None:
                     logging.info("entertainment: openssl s_server exited rc=%s", p.returncode)
                     break
@@ -474,6 +479,10 @@ def _entertainmentService(group, user, session):
                             _update_light_state(light, r, g, b, bri, x, y)
                         continue
                     _update_light_state(light, r, g, b, bri, x, y)
+                    if proto == "virtual":
+                        if virtual_out is not None:
+                            virtual_out.set_colour(light.id_v1, (r, g, b))
+                        continue
                     if proto in ["native", "native_multi", "native_single"]:
                         if light.protocol_cfg["ip"] not in nativeLights:
                             nativeLights[light.protocol_cfg["ip"]] = {}
@@ -539,6 +548,8 @@ def _entertainmentService(group, user, session):
                     stats.sent += 1
                 else:
                     stats.skipped += 1
+            if virtual_out is not None:
+                virtual_out.send(t_read)
             stats.bad += reader.bad_frames
             reader.bad_frames = 0
             stats.frame(t_read, time.monotonic(), len(frames))
@@ -551,6 +562,8 @@ def _entertainmentService(group, user, session):
     finally:
         for sender in wled_senders.values():
             sender.close()
+        if virtual_out is not None:
+            virtual_out.close()
         final = stats.snapshot()
         if final["frames"]:
             logging.info("entertainment: stream ended, last %ss: %s fps, %s dropped, largest gap %s ms",
