@@ -5,103 +5,166 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>diyHue - Virtual lights</title>
 <style>
-  :root { --bg: #f4f5f7; --card: #fff; --line: #d9dce1; --text: #1d2330; --muted: #677085; --accent: #2f6fde; --bad: #c62828; --warn: #9a6700; }
+  :root {
+    --bg: #f3f4f6; --card: #fff; --raised: #f8f9fb; --line: #e1e4e8; --line-strong: #c9ced6;
+    --text: #1d2330; --muted: #687083; --accent: #2f6fde; --accent-bg: #e8f0fd;
+    --bad: #c62828; --bad-bg: #fdecec; --warn: #8a5a00; --warn-bg: #fff4d6; --seg-empty: #2a2e36;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171b; --card: #1e2127; --raised: #262a31; --line: #30353d; --line-strong: #464c56;
+      --text: #e6e8ec; --muted: #9aa1ad; --accent: #6a9cf0; --accent-bg: #1f2c44;
+      --bad: #f08c8c; --bad-bg: #3a1f22; --warn: #f0c46a; --warn-bg: #3a3020; --seg-empty: #0e1013;
+    }
+  }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
-  header { padding: 14px 20px; background: var(--card); border-bottom: 1px solid var(--line); display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
-  header h1 { font-size: 18px; margin: 0; }
-  header a { color: var(--accent); }
-  main { padding: 16px 20px; display: grid; gap: 16px; max-width: 1200px; }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; }
-  section h2 { font-size: 15px; margin: 0 0 10px; }
-  .muted { color: var(--muted); }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-  th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
-  input[type=text] { padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; min-width: 12em; }
-  select { padding: 3px 4px; border: 1px solid var(--line); border-radius: 4px; }
-  button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; }
+  a { color: var(--accent); }
+  button, input, select { font: inherit; color: inherit; }
+  button { padding: 5px 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card); cursor: pointer; }
+  button:hover:not(:disabled) { background: var(--raised); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.danger { color: var(--bad); }
-  button:disabled { opacity: .5; cursor: default; }
-  .swatch { display: inline-block; width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--line); background: #000; vertical-align: middle; }
-  .swatch.big { width: 30px; height: 30px; }
-  .chip { display: inline-block; padding: 1px 6px; margin: 1px 2px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; white-space: nowrap; }
-  .chip .swatch { width: 10px; height: 10px; border-radius: 2px; margin-right: 3px; }
-  .badge { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 11px; background: #fde7e7; color: var(--bad); }
-  .devices { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 12px; }
-  .device { border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
-  .device h3 { margin: 0 0 6px; font-size: 14px; }
-  .msgs div { padding: 6px 10px; border-radius: 4px; margin-bottom: 6px; }
-  .msgs .error { background: #fde7e7; color: var(--bad); }
-  .msgs .warning { background: #fff4d6; color: var(--warn); }
-  .msgs .info { background: #e7f0fd; color: #1c4a96; }
-  input[type=range] { width: 110px; vertical-align: middle; }
-  .mix { display: inline-block; width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+  button.icon { padding: 3px 8px; font-size: 13px; }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=text], select { padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card); min-width: 0; }
+  select:disabled { opacity: .5; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .grow { flex: 1 1 auto; min-width: 0; }
+  .badge { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 11px; line-height: 18px; white-space: nowrap; }
+  .badge.warn { background: var(--warn-bg); color: var(--warn); }
+  .badge.bad { background: var(--bad-bg); color: var(--bad); }
+
+  header { padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
+  header .row { justify-content: space-between; max-width: 1320px; margin: 0 auto; }
+  header h1 { font-size: 18px; margin: 0; }
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 16px 20px 40px; }
+  .layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 16px; align-items: start; }
+  @media (max-width: 960px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .card + .card { margin-top: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; }
+  .card h2 .muted { font-weight: 400; font-size: 13px; }
+
+  .msgs { display: grid; gap: 6px; margin-bottom: 12px; }
+  .msgs:empty { display: none; }
+  .msg { padding: 7px 12px; border-radius: 6px; display: flex; gap: 10px; align-items: flex-start; }
+  .msg.error { background: var(--bad-bg); color: var(--bad); }
+  .msg.warning { background: var(--warn-bg); color: var(--warn); }
+  .msg .x { margin-left: auto; border: 0; background: transparent; color: inherit; padding: 0 4px; }
+  .msg details summary { cursor: pointer; }
+  .msg ul { margin: 6px 0 0; padding-left: 18px; }
+
+  .swatch { flex: none; width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--seg-empty); }
+  .dot { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+
+  .vlist { display: grid; gap: 6px; margin-top: 12px; }
+  .vl { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+  .vl:hover { border-color: var(--line-strong); }
+  .vl.sel { border-color: var(--accent); background: var(--accent-bg); }
+  .vl .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vl .members { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vl .actions { margin-top: 8px; }
+  .vl input[type=text] { width: 100%; }
+
+  .devices { display: grid; gap: 12px; }
+  .device { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--raised); min-width: 0; }
+  .device h3 { margin: 0; font-size: 14px; }
+  .strip { display: grid; gap: 5px; margin-top: 10px; }
+  .seg { position: relative; height: 64px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--seg-empty);
+         padding: 0; cursor: pointer; overflow: hidden; text-align: left; min-width: 0; }
+  .seg .tag { position: absolute; left: 4px; top: 4px; right: 4px; padding: 1px 6px; border-radius: 4px; font-size: 11px; color: #fff;
+              background: rgba(0, 0, 0, .55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .seg .owner { position: absolute; left: 0; right: 0; bottom: 0; height: 7px; }
+  .seg.free .owner { background: repeating-linear-gradient(45deg, var(--line-strong) 0 4px, transparent 4px 8px); }
+  .seg.unsupported { cursor: not-allowed; opacity: .55; }
+  .seg.sel { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .seg.dim { opacity: .3; }
+  .editor { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 10px; }
+  .field { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; align-items: center; }
+  .field > span:first-child { color: var(--muted); font-size: 13px; }
+  .field select { width: 100%; }
+  input[type=range] { flex: 1 1 120px; min-width: 80px; }
+  .mix { width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+  @media (max-width: 560px) { .field { grid-template-columns: minmax(0, 1fr); } .seg { height: 52px; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>Virtual lights</h1>
-  <span class="muted">Real lights that switch together as one diyHue light. Members: ESP strip segments (native_multi).</span>
-  <a href="/">Back to the diyHue interface</a>
-</header>
-<main>
-  <div class="msgs" id="msgs"></div>
-
-  <section>
-    <h2>Virtual lights</h2>
-    <form class="row" id="create-form">
-      <input type="text" id="create-name" maxlength="32" placeholder="Name of the new virtual light">
-      <button class="primary" type="submit">Create</button>
-      <span class="muted">Listed in the order of their first segment on the devices.</span>
-    </form>
-    <table>
-      <thead><tr><th></th><th>Id</th><th>Name</th><th>Segments</th><th></th></tr></thead>
-      <tbody id="virtual-list"></tbody>
-    </table>
-  </section>
-
-  <section>
-    <h2>Devices</h2>
-    <p class="muted">Assign each segment to one virtual light. Optionally blend it with a second virtual light:
-      0&nbsp;% shows the first one only, 100&nbsp;% the second one only.</p>
-    <div class="devices" id="devices"></div>
-  </section>
-
-  <section>
-    <h2>Live preview and test</h2>
+  <div class="row">
     <div class="row">
-      <label><input type="checkbox" id="live" checked> Live preview (2 per second)</label>
-      <button id="chase">Chase all virtual lights</button>
-      <span class="muted" id="stream-status"></span>
+      <h1>Virtual lights</h1>
+      <span class="muted small">Segments of the ESP strips grouped into lights that diyHue, Hue Sync and the TV see as one.</span>
     </div>
-  </section>
-</main>
+    <div class="row">
+      <label class="row small"><input type="checkbox" id="live" checked> Live colours</label>
+      <button id="chase">Chase all</button>
+      <a href="/">Back to diyHue</a>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="msgs" id="msgs"></div>
+  <div class="msgs" id="toasts"></div>
+
+  <div class="layout">
+    <section class="card">
+      <h2>Virtual lights <span class="muted" id="vcount"></span></h2>
+      <form class="row" id="create-form">
+        <input class="grow" type="text" id="create-name" maxlength="32" placeholder="Name, such as Couch left">
+        <button class="primary" type="submit">Create</button>
+      </form>
+      <div class="vlist" id="virtual-list"></div>
+      <p class="muted small" id="stream-status"></p>
+    </section>
+
+    <div>
+      <section class="card">
+        <h2>Devices <span class="muted">click a segment to assign it</span></h2>
+        <div class="devices" id="devices"></div>
+        <p class="muted small" style="margin:10px 0 0">The fill is the segment's live colour; the bar under it shows which virtual light it belongs to (striped: none).</p>
+      </section>
+    </div>
+  </div>
+</div>
 
 {% raw %}
 <script>
 (function () {
   "use strict";
   var API = "/virtual-lights/api";
+  var PALETTE = ["#e8590c", "#2f9e44", "#7048e8", "#d6336c", "#f59f00", "#1c7ed6", "#0ca678", "#ae3ec9", "#a61e4d", "#5c940d"];
   var state = null;
+  var selectedSeg = null;      // light id of the segment being edited
+  var selectedVirtual = null;  // virtual light id highlighted on the strips
+  var renaming = null;         // virtual light id being renamed
+  var colours = {};            // last live colours, keyed "v:<id>" and "l:<id>"
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
     Object.keys(attrs || {}).forEach(function (k) {
-      if (k === "text") node.textContent = attrs[k];
-      else if (k === "class") node.className = attrs[k];
-      else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
-      else if (attrs[k] !== null && attrs[k] !== undefined && attrs[k] !== false) node.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
+      var val = attrs[k];
+      if (k === "text") node.textContent = val;
+      else if (k === "class") node.className = val;
+      else if (k === "style") node.setAttribute("style", val);
+      else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), val);
+      else if (val !== null && val !== undefined && val !== false) node.setAttribute(k, val === true ? "" : val);
     });
-    (children || []).forEach(function (c) { if (c) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+    (children || []).forEach(function (c) { if (c !== null && c !== undefined) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
     return node;
   }
 
-  function message(kind, text) {
-    var box = document.getElementById("msgs");
-    box.appendChild(el("div", {"class": kind, text: text}));
+  function toast(text) {
+    var box = document.getElementById("toasts");
+    var same = Array.prototype.filter.call(box.children, function (n) { return n.dataset.text === text; })[0];
+    if (same) box.removeChild(same);
+    var node = el("div", {"class": "msg error", "data-text": text}, [el("span", {text: text}),
+      el("button", {"class": "x", "aria-label": "Dismiss", text: "×", onclick: function () { node.remove(); }})]);
+    box.appendChild(node);
+    setTimeout(function () { if (node.parentNode) node.remove(); }, 6000);
   }
 
   function call(method, path, body) {
@@ -126,62 +189,115 @@
     return call(method, path, body).then(function (data) {
       if (data && data.virtual_lights && data.devices) render(data); else load();
       return data;
-    }).catch(function (e) { render(state); message("error", e.message); });
+    }).catch(function (e) { render(state); toast(e.message); });
   }
 
   function load() {
-    return call("GET", "/state").then(render).catch(function (e) { message("error", e.message); });
+    return call("GET", "/state").then(render).catch(function (e) { toast(e.message); });
   }
 
-  function virtualName(id) {
-    var v = (state.virtual_lights || []).filter(function (x) { return x.id === id; })[0];
-    return v ? v.name + " (" + v.id + ")" : "virtual light " + id;
+  function virtualById(id) {
+    return (state.virtual_lights || []).filter(function (x) { return x.id === id; })[0];
+  }
+
+  function identity(id) {
+    var i = state.virtual_lights.map(function (v) { return v.id; }).indexOf(id);
+    return i < 0 ? null : PALETTE[i % PALETTE.length];
+  }
+
+  function blendOf(lightId, owner) {
+    var v = virtualById(owner);
+    var m = v ? v.members.filter(function (x) { return x.id === lightId; })[0] : null;
+    return m ? m.blend : null;
   }
 
   function render(data) {
     if (!data) return;
     state = data;
-    var box = document.getElementById("msgs");
-    box.textContent = "";
-    data.errors.forEach(function (t) { message("error", t); });
-    data.warnings.forEach(function (t) { message("warning", t); });
+    if (selectedVirtual && !virtualById(selectedVirtual)) selectedVirtual = null;
+    renderMessages();
     renderVirtuals();
     renderDevices();
-    document.getElementById("stream-status").textContent = data.streaming.length
-      ? "Entertainment stream active on " + data.streaming.join(", ") + " (tests are blocked)" : "";
+    setStream(data.streaming);
+    repaint();
+  }
+
+  function renderMessages() {
+    var box = document.getElementById("msgs");
+    box.textContent = "";
+    state.errors.forEach(function (t) { box.appendChild(el("div", {"class": "msg error", text: t})); });
+    var hidden = state.virtual_lights.filter(function (v) { return !v.tv_visible; });
+    var rest = state.warnings.filter(function (t) { return t.indexOf("only sees light ids") < 0; });
+    if (hidden.length) {
+      rest.unshift(hidden.length + (hidden.length === 1 ? " virtual light has" : " virtual lights have") +
+        " an id above 50 (" + hidden.map(function (v) { return v.id; }).join(", ") +
+        "): the Philips TV only sees light ids 1-50, so Hue Sync on the TV cannot use " + (hidden.length === 1 ? "it." : "them."));
+    }
+    if (rest.length === 1) box.appendChild(el("div", {"class": "msg warning", text: rest[0]}));
+    else if (rest.length > 1) {
+      box.appendChild(el("div", {"class": "msg warning"}, [el("details", {}, [
+        el("summary", {text: rest.length + " warnings"}),
+        el("ul", {}, rest.map(function (t) { return el("li", {text: t}); }))
+      ])]));
+    }
   }
 
   function renderVirtuals() {
-    var body = document.getElementById("virtual-list");
-    body.textContent = "";
+    var list = document.getElementById("virtual-list");
+    list.textContent = "";
+    document.getElementById("vcount").textContent = state.virtual_lights.length ? "(" + state.virtual_lights.length + ")" : "";
     if (!state.virtual_lights.length) {
-      body.appendChild(el("tr", {}, [el("td", {colspan: 5, "class": "muted", text: "No virtual lights yet."})]));
+      list.appendChild(el("p", {"class": "muted", text: "Create a virtual light, then click segments on the right to add them."}));
     }
     state.virtual_lights.forEach(function (v) {
-      var name = el("input", {type: "text", value: v.name, maxlength: 32});
-      var chips = v.members.map(function (m) {
-        var label = m.exists ? (m.name + " #" + m.light_nr) : ("light " + m.id + " (missing)");
-        if (m.blend) label += " ↔ " + m.blend.with + " " + m.blend.mix + "%";
-        return el("span", {"class": "chip"}, [el("span", {"class": "swatch", "data-light": m.id}), label]);
+      var sel = v.id === selectedVirtual;
+      var where = v.members.map(function (m) {
+        if (!m.exists) return "light " + m.id + " missing";
+        var host = String(m.ip || "").split(":")[0];
+        return (host ? "." + host.split(".").pop() + " " : "") + "#" + m.light_nr;
       });
-      body.appendChild(el("tr", {}, [
-        el("td", {}, [el("span", {"class": "swatch big", "data-virtual": v.id})]),
-        el("td", {}, [v.id, v.tv_visible ? null : el("span", {"class": "badge", text: "TV sees ids 1-50 only"})]),
-        el("td", {}, [el("div", {"class": "row"}, [name, el("button", {text: "Rename", onclick: function () {
-          act("PUT", "/lights/" + v.id, {name: name.value});
-        }})])]),
-        el("td", {}, chips.length ? chips : [el("span", {"class": "muted", text: "no segments"})]),
-        el("td", {}, [el("div", {"class": "row"}, [
-          el("button", {text: "Flash", disabled: !v.members.length, onclick: function () {
-            call("POST", "/lights/" + v.id + "/flash", {}).catch(function (e) { message("error", e.message); });
-          }}),
-          el("button", {"class": "danger", text: "Delete", onclick: function () {
-            if (confirm("Delete virtual light " + v.name + " (" + v.id + ")? Its segments become unassigned.")) {
-              act("DELETE", "/lights/" + v.id);
-            }
-          }})
-        ])])
-      ]));
+      var head = el("div", {"class": "row", style: "flex-wrap:nowrap"}, [
+        el("span", {"class": "swatch", "data-virtual": v.id}),
+        el("div", {"class": "grow"}, [
+          el("div", {"class": "row", style: "flex-wrap:nowrap;gap:6px"}, [
+            el("span", {"class": "dot", style: "background:" + identity(v.id)}),
+            el("span", {"class": "name grow", title: v.name, text: v.name}),
+            el("span", {"class": "muted small", style: "white-space:nowrap", text: "id " + v.id})
+          ]),
+          el("div", {"class": "row members", style: "flex-wrap:nowrap;gap:6px"}, [
+            v.tv_visible ? null : el("span", {"class": "badge warn", title: "The Philips TV only sees light ids 1-50", text: "not on TV"}),
+            el("span", {"class": "muted small grow", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: where.join(", "),
+                        text: v.members.length ? v.members.length + " segment" + (v.members.length === 1 ? "" : "s") + ": " + where.join(", ") : "no segments yet"})
+          ])
+        ])
+      ]);
+      var children = [head];
+      if (sel) {
+        if (renaming === v.id) {
+          var input = el("input", {type: "text", value: v.name, maxlength: 32});
+          children.push(el("form", {"class": "row actions", onsubmit: function (ev) {
+            ev.preventDefault(); renaming = null; act("PUT", "/lights/" + v.id, {name: input.value});
+          }}, [input, el("button", {"class": "primary", type: "submit", text: "Save"}),
+               el("button", {type: "button", text: "Cancel", onclick: function () { renaming = null; render(state); }})]));
+          setTimeout(function () { input.focus(); input.select(); }, 0);
+        } else {
+          children.push(el("div", {"class": "row actions"}, [
+            el("button", {"class": "icon", text: "Flash", disabled: !v.members.length, onclick: function (ev) {
+              ev.stopPropagation();
+              call("POST", "/lights/" + v.id + "/flash", {}).catch(function (e) { toast(e.message); });
+            }}),
+            el("button", {"class": "icon", text: "Rename", onclick: function (ev) { ev.stopPropagation(); renaming = v.id; render(state); }}),
+            el("button", {"class": "icon danger", text: "Delete", onclick: function (ev) {
+              ev.stopPropagation();
+              if (confirm("Delete virtual light " + v.name + " (" + v.id + ")? Its segments become unassigned.")) act("DELETE", "/lights/" + v.id);
+            }})
+          ]));
+        }
+      }
+      list.appendChild(el("div", {"class": "vl" + (sel ? " sel" : ""), onclick: function (ev) {
+        if (ev.target.closest("form")) return;
+        selectedVirtual = sel ? null : v.id; renaming = null; render(state);
+      }}, children));
     });
   }
 
@@ -194,81 +310,99 @@
     return list;
   }
 
-  function blendOf(lightId, owner) {
-    var v = state.virtual_lights.filter(function (x) { return x.id === owner; })[0];
-    if (!v) return null;
-    var m = v.members.filter(function (x) { return x.id === lightId; })[0];
-    return m ? m.blend : null;
+  function segmentButton(l) {
+    var cls = "seg" + (l.virtual ? "" : " free") + (l.supported ? "" : " unsupported") + (l.id === selectedSeg ? " sel" : "");
+    if (selectedVirtual && l.virtual !== selectedVirtual) cls += " dim";
+    var b = l.virtual ? blendOf(l.id, l.virtual) : null;
+    var label = "#" + l.light_nr + (l.virtual ? " → " + l.virtual : "") + (b ? " + " + b["with"] : "");
+    return el("button", {"class": cls, "data-light": l.id, title: l.name + (l.problem ? " — " + l.problem : ""),
+      onclick: function () { selectedSeg = selectedSeg === l.id ? null : l.id; render(state); }}, [
+      el("span", {"class": "tag", text: label}),
+      el("span", {"class": "owner", style: l.virtual ? "background:" + identity(l.virtual) : null})
+    ]);
+  }
+
+  function editor(l) {
+    var primary = el("select", {disabled: !l.supported}, options(l.virtual, null, "— none —"));
+    primary.addEventListener("change", function () { act("POST", "/assign", {light: l.id, virtual: primary.value || null}); });
+    var b = l.virtual ? blendOf(l.id, l.virtual) : null;
+    var partner = el("select", {disabled: !l.virtual}, options(b ? b["with"] : "", l.virtual, "no blend"));
+    var mix = el("input", {type: "range", min: 0, max: 100, step: 5, value: b ? b.mix : 50, disabled: !b});
+    var mixLabel = el("span", {"class": "mix", text: (b ? b.mix : 50) + "%"});
+    function sendBlend() { act("POST", "/blend", {light: l.id, "with": partner.value || null, mix: Number(mix.value)}); }
+    partner.addEventListener("change", sendBlend);
+    mix.addEventListener("input", function () { mixLabel.textContent = mix.value + "%"; });
+    mix.addEventListener("change", sendBlend);
+    return el("div", {"class": "editor"}, [
+      el("div", {"class": "row"}, [
+        el("span", {"class": "swatch", "data-light": l.id}),
+        el("div", {"class": "grow"}, [el("div", {style: "font-weight:500", text: "Segment #" + l.light_nr + ": " + l.name}),
+                                      el("div", {"class": "muted small", text: "diyHue light id " + l.id})]),
+        l.problem ? el("span", {"class": "badge bad", text: l.problem}) : null,
+        el("button", {"class": "icon", text: "Close", onclick: function () { selectedSeg = null; render(state); }})
+      ]),
+      el("label", {"class": "field"}, [el("span", {text: "Virtual light"}), primary]),
+      el("div", {"class": "field"}, [el("span", {text: "Blend with"}), el("div", {"class": "row"}, [partner])]),
+      el("div", {"class": "field"}, [el("span", {text: "Mix"}), el("div", {"class": "row", style: "flex-wrap:nowrap"}, [mix, mixLabel])]),
+      el("div", {"class": "muted small", text: "Blend shows a mix of two virtual lights on this segment: 0% only the first, 100% only the second."})
+    ]);
   }
 
   function renderDevices() {
     var box = document.getElementById("devices");
     box.textContent = "";
     if (!state.devices.length) {
-      box.appendChild(el("p", {"class": "muted", text: "No native_multi devices found. Add the ESPs to diyHue first (light search)."}));
+      box.appendChild(el("p", {"class": "muted", text: "No ESP strips found. Add them to diyHue first (light search)."}));
     }
     state.devices.forEach(function (d) {
-      var rows = d.lights.map(function (l) {
-        var primary = el("select", {disabled: !l.supported}, options(l.virtual, null, "— none —"));
-        primary.addEventListener("change", function () {
-          act("POST", "/assign", {light: l.id, virtual: primary.value || null});
-        });
-        var b = l.virtual ? blendOf(l.id, l.virtual) : null;
-        var partner = el("select", {disabled: !l.virtual}, options(b ? b.with : "", l.virtual, "no blend"));
-        var mix = el("input", {type: "range", min: 0, max: 100, step: 5, value: b ? b.mix : 50, disabled: !b});
-        var mixLabel = el("span", {"class": "mix", text: (b ? b.mix : 50) + "%"});
-        function sendBlend() {
-          act("POST", "/blend", {light: l.id, "with": partner.value || null, mix: Number(mix.value)});
-        }
-        partner.addEventListener("change", sendBlend);
-        mix.addEventListener("input", function () { mixLabel.textContent = mix.value + "%"; });
-        mix.addEventListener("change", sendBlend);
-        return el("tr", {}, [
-          el("td", {}, [el("span", {"class": "swatch", "data-light": l.id})]),
-          el("td", {}, ["#" + l.light_nr + " ", el("span", {"class": "muted", text: l.name + " (id " + l.id + ")"}),
-                        l.problem ? el("div", {"class": "badge", text: l.problem}) : null]),
-          el("td", {}, [primary]),
-          el("td", {}, [partner, " ", mix, mixLabel])
-        ]);
-      });
+      var assigned = d.lights.filter(function (l) { return l.virtual; }).length;
+      var strip = el("div", {"class": "strip", style: "grid-template-columns:repeat(" + Math.max(d.lights.length, 1) + ", minmax(0, 1fr))"},
+                     d.lights.map(segmentButton));
+      var open = d.lights.filter(function (l) { return l.id === selectedSeg; })[0];
       box.appendChild(el("div", {"class": "device"}, [
-        el("h3", {text: d.ip + (d.mac ? "  ·  " + d.mac : "")}),
-        el("div", {"class": "muted", text: d.lights.length + " of max " + state.max_lights_per_device + " segments"},
-           [d.too_many ? el("span", {"class": "badge", text: " too many for the firmware"}) : null]),
-        el("table", {}, [
-          el("thead", {}, [el("tr", {}, [el("th"), el("th", {text: "Segment"}), el("th", {text: "Virtual light"}), el("th", {text: "Blend with / mix"})])]),
-          el("tbody", {}, rows)
-        ])
+        el("div", {"class": "row"}, [
+          el("h3", {"class": "grow", text: d.ip}),
+          d.mac ? el("span", {"class": "muted small", text: d.mac}) : null
+        ]),
+        el("div", {"class": "row muted small"}, [
+          d.lights.length + " of max " + state.max_lights_per_device + " segments, " + assigned + " assigned",
+          d.too_many ? el("span", {"class": "badge bad", text: "too many for the firmware"}) : null
+        ]),
+        strip,
+        open ? editor(open) : null
       ]));
     });
   }
 
-  function paint(selector, colour) {
-    document.querySelectorAll(selector).forEach(function (n) { n.style.background = colour; });
+  function setStream(list) {
+    document.getElementById("stream-status").textContent = list && list.length
+      ? "Entertainment stream active on " + list.join(", ") + ": tests are blocked until it stops." : "";
+  }
+
+  function repaint() {
+    document.querySelectorAll("[data-virtual]").forEach(function (n) { var c = colours["v:" + n.getAttribute("data-virtual")]; if (c) n.style.background = c; });
+    document.querySelectorAll("[data-light]").forEach(function (n) { var c = colours["l:" + n.getAttribute("data-light")]; if (c) n.style.background = c; });
   }
 
   function poll() {
     if (!document.getElementById("live").checked || document.hidden) return;
     call("GET", "/preview").then(function (p) {
       p.virtual_lights.forEach(function (v) {
-        paint('[data-virtual="' + v.id + '"]', v.rgb);
-        v.members.forEach(function (m) { paint('[data-light="' + m.id + '"]', m.rgb); });
+        colours["v:" + v.id] = v.rgb;
+        v.members.forEach(function (m) { colours["l:" + m.id] = m.rgb; });
       });
-      document.getElementById("stream-status").textContent = p.streaming.length
-        ? "Entertainment stream active on " + p.streaming.join(", ") + " (tests are blocked)" : "";
+      repaint();
+      setStream(p.streaming);
     }).catch(function () { /* the next poll retries */ });
   }
 
   document.getElementById("create-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
     var input = document.getElementById("create-name");
-    act("POST", "/lights", {name: input.value}).then(function (data) {
-      input.value = "";
-      if (data && data.warnings) data.warnings.forEach(function (t) { message("warning", t); });
-    });
+    act("POST", "/lights", {name: input.value}).then(function () { input.value = ""; });
   });
   document.getElementById("chase").addEventListener("click", function () {
-    call("POST", "/chase", {}).catch(function (e) { message("error", e.message); });
+    call("POST", "/chase", {}).catch(function (e) { toast(e.message); });
   });
 
   load();
