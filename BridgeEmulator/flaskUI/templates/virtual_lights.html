@@ -41,7 +41,7 @@
   header .row { justify-content: space-between; max-width: 1320px; margin: 0 auto; }
   header h1 { font-size: 18px; margin: 0; }
   .wrap { max-width: 1320px; margin: 0 auto; padding: 16px 20px 40px; }
-  .layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 16px; align-items: start; }
+  .layout { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 16px; align-items: start; }
   @media (max-width: 960px) { .layout { grid-template-columns: minmax(0, 1fr); } }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
   .card + .card { margin-top: 16px; }
@@ -60,8 +60,8 @@
   .swatch { flex: none; width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--seg-empty); }
   .dot { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
 
-  .vlist { display: grid; gap: 6px; margin-top: 12px; }
-  .vl { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+  .vlist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 12px; }
+  .vl { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
   .vl:hover { border-color: var(--line-strong); }
   .vl.sel { border-color: var(--accent); background: var(--accent-bg); }
   .vl .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -69,7 +69,7 @@
   .vl .actions { margin-top: 8px; }
   .vl input[type=text] { width: 100%; }
 
-  .devices { display: grid; gap: 12px; }
+  .devices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .device { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--raised); min-width: 0; }
   .device h3 { margin: 0; font-size: 14px; }
   .strip { display: grid; gap: 5px; margin-top: 10px; }
