@@ -1,0 +1,360 @@
+"""Virtual lights core: validation, grouping, packets, stream sender, REST coalescer.
+
+The module under test imports only the standard library, so this runs without
+any installed package:
+
+Run with: PYTHONPATH=BridgeEmulator python -m unittest discover -s tests -p "test_virtual_lights.py"
+"""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "BridgeEmulator"))
+
+from services import virtual_lights as vl  # noqa: E402
+
+ESP_A = "192.168.1.20"
+ESP_B = "192.168.1.21"
+
+
+def esp_lights(ip, count, first_id, mac="aa:bb:cc:00:00:01"):
+    """count native_multi lights on one ESP with ids first_id.., light_nr 1..count."""
+    out = {}
+    for nr in range(1, count + 1):
+        lid = str(first_id + nr - 1)
+        out[lid] = {"id": lid, "name": "ESP %s %d" % (ip[-2:], nr), "protocol": "native_multi",
+                    "ip": ip, "light_nr": nr, "mac": mac, "modelid": "LST002"}
+    return out
+
+
+def setup_lights():
+    lights = {}
+    lights.update(esp_lights(ESP_A, 6, 1))                       # ids 1..6
+    lights.update(esp_lights(ESP_B, 8, 11, "aa:bb:cc:00:00:02"))  # ids 11..18
+    lights["30"] = {"id": "30", "name": "Bulb", "protocol": "wled", "ip": "192.168.1.40", "modelid": "LCT015"}
+    return lights
+
+
+class FakeSocket(object):
+    def __init__(self, fail=False):
+        self.sent = []
+        self.fail = fail
+
+    def sendto(self, data, addr):
+        if self.fail:
+            raise OSError("unreachable")
+        self.sent.append((bytes(data), addr))
+
+
+class FakeTimer(object):
+    """Records timers; tests fire them by hand."""
+
+    def __init__(self):
+        self.timers = []
+
+    def __call__(self, delay, fn):
+        timer = _Timer(delay, fn)
+        self.timers.append(timer)
+        return timer
+
+    def fire(self):
+        timers, self.timers = self.timers, []
+        for t in timers:
+            if t.started:
+                t.fn()
+        return len(timers)
+
+
+class _Timer(object):
+    def __init__(self, delay, fn):
+        self.delay = delay
+        self.fn = fn
+        self.started = False
+
+    def start(self):
+        self.started = True
+
+
+class ModelTest(unittest.TestCase):
+    def test_cfg_round_trip(self):
+        v = vl.VirtualLight.from_cfg(5, "Left", {"members": [1, "2"], "order": 3})
+        self.assertEqual(v.id, "5")
+        self.assertEqual(v.members, ["1", "2"])
+        self.assertEqual(v.to_cfg(), {"members": ["1", "2"], "order": 3})
+        self.assertEqual(vl.VirtualLight.from_cfg("6", "x", None).members, [])
+
+    def test_sort_by_order_then_id(self):
+        vs = [vl.VirtualLight("10", "a", order=1), vl.VirtualLight("9", "b", order=1), vl.VirtualLight("20", "c", order=0)]
+        self.assertEqual([v.id for v in vl.sort_virtuals(vs)], ["20", "9", "10"])
+
+
+class ValidationTest(unittest.TestCase):
+    def setUp(self):
+        self.lights = setup_lights()
+
+    def test_valid_set(self):
+        vs = [vl.VirtualLight("40", "L", ["1", "2", "11"]), vl.VirtualLight("41", "R", ["3", "12"])]
+        errors, warnings = vl.validate(vs, self.lights)
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, [])
+
+    def test_double_membership(self):
+        vs = [vl.VirtualLight("40", "L", ["1", "2"]), vl.VirtualLight("41", "R", ["2"])]
+        errors, _ = vl.validate(vs, self.lights)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Light 2 is already a member of virtual light 40", errors[0])
+
+    def test_listed_twice_in_one(self):
+        errors, _ = vl.validate([vl.VirtualLight("40", "L", ["1", "1"])], self.lights)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("twice", errors[0])
+
+    def test_unsupported_protocol(self):
+        errors, _ = vl.validate([vl.VirtualLight("40", "L", ["30"])], self.lights)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("wled", errors[0])
+
+    def test_virtual_as_member(self):
+        vs = [vl.VirtualLight("40", "L", ["41"]), vl.VirtualLight("41", "R", [])]
+        errors, _ = vl.validate(vs, self.lights)
+        self.assertIn("cannot be a member", errors[0])
+
+    def test_more_than_ten_lights_per_device(self):
+        lights = esp_lights(ESP_A, 11, 1)
+        lights["11"]["light_nr"] = 11
+        errors, _ = vl.validate([vl.VirtualLight("40", "L", ["1"])], lights)
+        self.assertTrue(any("has 11 lights" in e for e in errors), errors)
+        errors, _ = vl.validate([vl.VirtualLight("40", "L", ["11"])], lights)
+        self.assertTrue(any("light_nr 11" in e for e in errors), errors)
+
+    def test_ten_lights_per_device_is_fine(self):
+        lights = esp_lights(ESP_A, 10, 1)
+        errors, _ = vl.validate([vl.VirtualLight("40", "L", [str(i) for i in range(1, 11)])], lights)
+        self.assertEqual(errors, [])
+
+    def test_gradient_member_rejected(self):
+        self.lights["1"]["modelid"] = "LCX002"
+        errors, _ = vl.validate([vl.VirtualLight("40", "L", ["1"])], self.lights)
+        self.assertIn("gradient", errors[0])
+
+    def test_id_above_50_warns(self):
+        errors, warnings = vl.validate([vl.VirtualLight("51", "L", ["1"])], self.lights)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("1..50", warnings[0])
+
+    def test_missing_member_warns(self):
+        errors, warnings = vl.validate([vl.VirtualLight("40", "L", ["99"])], self.lights)
+        self.assertEqual(errors, [])
+        self.assertIn("does not exist", warnings[0])
+
+
+class GroupingTest(unittest.TestCase):
+    def setUp(self):
+        self.lights = setup_lights()
+
+    def test_group_members_by_device_keeps_member_order(self):
+        v = vl.VirtualLight("40", "L", ["12", "2", "11", "1", "30", "99"])
+        grouped = vl.group_members_by_device(v, self.lights)
+        self.assertEqual(sorted(grouped), [ESP_A, ESP_B])
+        self.assertEqual([i["id"] for i in grouped[ESP_A]], ["2", "1"])
+        self.assertEqual([i["id"] for i in grouped[ESP_B]], ["12", "11"])
+
+    def test_stream_layout_indexes(self):
+        layout = vl.build_stream_layout([vl.VirtualLight("40", "L", ["1", "13"])], self.lights)
+        self.assertEqual(sorted(layout["40"]), [(ESP_A, 0), (ESP_B, 2)])
+
+    def test_list_devices(self):
+        devices = vl.list_devices(self.lights, [vl.VirtualLight("40", "L", ["2"])])
+        self.assertEqual([d["ip"] for d in devices], [ESP_A, ESP_B])
+        self.assertEqual(len(devices[0]["lights"]), 6)
+        self.assertEqual(devices[0]["lights"][1]["virtual"], "40")
+        self.assertIsNone(devices[0]["lights"][0]["virtual"])
+        self.assertEqual(devices[1]["mac"], "aa:bb:cc:00:00:02")
+        self.assertFalse(devices[0]["too_many"])
+
+
+class PacketTest(unittest.TestCase):
+    def test_packet_bytes(self):
+        pkt = vl.build_packet({2: (1, 2, 3), 0: (255, 0, 300)})
+        self.assertEqual(pkt, bytes([0, 255, 0, 255, 2, 1, 2, 3]))
+
+    def test_packet_size_for_ten(self):
+        pkt = vl.build_packet({i: (i, i, i) for i in range(10)})
+        self.assertEqual(len(pkt), 40)
+        self.assertLessEqual(len(pkt), 46)
+
+    def test_packet_limits(self):
+        with self.assertRaises(ValueError):
+            vl.build_packet({i: (0, 0, 0) for i in range(11)})
+        with self.assertRaises(ValueError):
+            vl.build_packet({10: (0, 0, 0)})
+
+
+class StreamSenderTest(unittest.TestCase):
+    def setUp(self):
+        self.lights = setup_lights()
+        self.virtuals = [vl.VirtualLight("40", "L", ["1", "2", "11"]),
+                         vl.VirtualLight("41", "R", ["3", "12", "13"])]
+        self.sock = FakeSocket()
+        self.sender = vl.VirtualStreamSender(vl.build_stream_layout(self.virtuals, self.lights), sock=self.sock)
+
+    def test_one_sendto_per_device_per_read(self):
+        self.sender.set_colour("40", (255, 0, 0))
+        self.sender.set_colour("41", (0, 0, 255))
+        self.assertEqual(self.sender.send(now=10.0), 2)
+        self.assertEqual(len(self.sock.sent), 2)
+        by_ip = {addr[0]: data for data, addr in self.sock.sent}
+        self.assertEqual(by_ip[ESP_A], bytes([0, 255, 0, 0, 1, 255, 0, 0, 2, 0, 0, 255]))
+        self.assertEqual(by_ip[ESP_B], bytes([0, 255, 0, 0, 1, 0, 0, 255, 2, 0, 0, 255]))
+        self.assertTrue(all(addr[1] == 2100 for _, addr in self.sock.sent))
+
+    def test_latest_frame_wins(self):
+        # Several frames in one read: only the last colour goes out, once per device.
+        for colour in [(1, 1, 1), (2, 2, 2), (9, 8, 7)]:
+            self.sender.set_colour("40", colour)
+        self.sender.send(now=1.0)
+        self.assertEqual(len(self.sock.sent), 2)
+        by_ip = {addr[0]: data for data, addr in self.sock.sent}
+        self.assertEqual(by_ip[ESP_A], bytes([0, 9, 8, 7, 1, 9, 8, 7]))
+        self.assertEqual(by_ip[ESP_B], bytes([0, 9, 8, 7]))
+
+    def test_unchanged_skipped_until_keepalive(self):
+        self.sender.set_colour("40", (5, 5, 5))
+        self.assertEqual(self.sender.send(now=1.0), 2)
+        self.sender.set_colour("40", (5, 5, 5))
+        self.assertEqual(self.sender.send(now=1.2), 0)
+        self.assertEqual(self.sender.send(now=1.49), 0)
+        self.assertEqual(self.sender.send(now=1.5), 2)   # keepalive at most 0.5 s apart
+        self.assertEqual(self.sender.send(now=1.6), 0)
+
+    def test_only_changed_device_sent(self):
+        self.sender.set_colour("40", (5, 5, 5))
+        self.sender.set_colour("41", (6, 6, 6))
+        self.sender.send(now=1.0)
+        self.sock.sent.clear()
+        self.sender.set_colour("41", (7, 7, 7))   # 41 has members on both ESPs
+        self.sender.send(now=1.1)
+        self.assertEqual(len(self.sock.sent), 2)
+        self.sock.sent.clear()
+        self.sender.set_colour("40", (5, 5, 5))   # unchanged
+        self.assertEqual(self.sender.send(now=1.2), 0)
+
+    def test_unknown_virtual_and_nothing_to_send(self):
+        self.assertFalse(self.sender.set_colour("99", (1, 2, 3)))
+        self.assertEqual(self.sender.send(now=1.0), 0)
+        self.assertIn("40", self.sender)
+        self.assertEqual(self.sender.devices, [ESP_A, ESP_B])
+
+    def test_send_error_counted_and_retried(self):
+        sock = FakeSocket(fail=True)
+        sender = vl.VirtualStreamSender(vl.build_stream_layout(self.virtuals, self.lights), sock=sock)
+        sender.set_colour("40", (1, 2, 3))
+        self.assertEqual(sender.send(now=1.0), 0)
+        self.assertEqual(sender.errors, 2)
+        sock.fail = False
+        self.assertEqual(sender.send(now=1.01), 2)   # still dirty, sent on the next read
+
+    def test_closed_sender_sends_nothing(self):
+        self.sender.set_colour("40", (1, 2, 3))
+        self.sender.close()
+        self.assertEqual(self.sender.send(now=1.0), 0)
+        self.assertEqual(self.sock.sent, [])
+
+    def test_ip_with_port(self):
+        lights = esp_lights(ESP_A + ":8080", 2, 1)
+        sender = vl.VirtualStreamSender(vl.build_stream_layout([vl.VirtualLight("40", "L", ["1"])], lights), sock=self.sock)
+        sender.set_colour("40", (1, 1, 1))
+        sender.send(now=1.0)
+        self.assertEqual(self.sock.sent[0][1], (ESP_A, 2100))
+
+
+class RestCoalescerTest(unittest.TestCase):
+    def setUp(self):
+        self.lights = setup_lights()
+        self.calls = []
+        self.timer = FakeTimer()
+        self.streaming = False
+        self.co = vl.RestCoalescer(lambda device, payload: self.calls.append((device, payload)),
+                                   timer=self.timer, is_streaming=lambda: self.streaming)
+
+    def members(self, *ids):
+        return [self.lights[i] for i in ids]
+
+    def test_ten_calls_one_per_device(self):
+        # A group command that reaches 10 virtual lights separately.
+        groups = [("1",), ("2",), ("3",), ("4",), ("5",), ("11", "12"), ("13",), ("14",), ("15", "6"), ("16",)]
+        for i, ids in enumerate(groups):
+            self.co.submit(self.members(*ids), {"on": True, "bri": 100 + i, "xy": [0.3, 0.3]})
+        self.assertEqual(len(self.timer.timers), 1)   # one timer for the batch
+        self.assertAlmostEqual(self.timer.timers[0].delay, 0.05)
+        self.assertEqual(self.calls, [])
+        self.timer.fire()
+        self.assertEqual(len(self.calls), 2)
+        payloads = dict(self.calls)
+        self.assertEqual(sorted(payloads[ESP_A]), ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual(sorted(payloads[ESP_B]), ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual(payloads[ESP_A]["1"], {"on": True, "bri": 100, "xy": [0.3, 0.3]})
+        self.assertEqual(payloads[ESP_A]["6"]["bri"], 108)
+
+    def test_later_change_merges_into_pending(self):
+        self.co.submit(self.members("1"), {"on": True, "bri": 10})
+        self.co.submit(self.members("1"), {"xy": [0.1, 0.2], "bri": 20})
+        self.timer.fire()
+        self.assertEqual(self.calls, [(ESP_A, {"1": {"on": True, "bri": 20, "xy": [0.1, 0.2]}})])
+
+    def test_only_forwarded_keys(self):
+        self.co.submit(self.members("1"), {"on": False, "mode": "homeautomation", "name": "x", "transitiontime": 4})
+        self.timer.fire()
+        self.assertEqual(self.calls, [(ESP_A, {"1": {"on": False, "transitiontime": 4}})])
+        self.assertEqual(self.co.submit(self.members("1"), {"name": "only"}), 0)
+
+    def test_new_batch_after_flush(self):
+        self.co.submit(self.members("1"), {"on": True})
+        self.timer.fire()
+        self.co.submit(self.members("2"), {"on": False})
+        self.assertEqual(len(self.timer.timers), 1)
+        self.timer.fire()
+        self.assertEqual(len(self.calls), 2)
+
+    def test_suppressed_while_streaming(self):
+        self.streaming = True
+        self.assertEqual(self.co.submit(self.members("1", "11"), {"on": True}), 0)
+        self.assertEqual(self.timer.timers, [])
+        self.assertEqual(self.co.flush(), {})
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.co.suppressed, 1)
+
+    def test_stream_starting_before_flush_drops_batch(self):
+        self.co.submit(self.members("1"), {"on": True})
+        self.streaming = True
+        self.timer.fire()
+        self.assertEqual(self.calls, [])
+
+    def test_unsupported_members_skipped(self):
+        self.assertEqual(self.co.submit(self.members("30"), {"on": True}), 0)
+        self.assertEqual(self.timer.timers, [])
+
+    def test_error_on_one_device_does_not_block_other(self):
+        errors = []
+
+        def http(device, payload):
+            if device == ESP_A:
+                raise IOError("timeout")
+            self.calls.append((device, payload))
+        co = vl.RestCoalescer(http, timer=self.timer, on_error=lambda d, e: errors.append(d))
+        co.submit(self.members("1", "11"), {"on": True})
+        self.timer.fire()
+        self.assertEqual([d for d, _ in self.calls], [ESP_B])
+        self.assertEqual(errors, [ESP_A])
+
+    def test_payload_is_a_copy(self):
+        xy = [0.1, 0.2]
+        self.co.submit(self.members("1"), {"xy": xy})
+        xy[0] = 0.9
+        self.timer.fire()
+        self.assertEqual(self.calls[0][1]["1"]["xy"], [0.1, 0.2])
+
+
+if __name__ == "__main__":
+    unittest.main()
