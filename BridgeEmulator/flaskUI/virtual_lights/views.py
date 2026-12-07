@@ -8,6 +8,8 @@ no CORS (HueEmulator3 enables it for /api/* and /clip/* only).
 Definitions live in each virtual light's protocol_cfg and are saved with
 lights.yaml (configManager.bridgeConfig.mark_dirty("lights")).
 """
+import threading
+
 from flask import Blueprint, render_template, request, jsonify
 import flask_login
 
@@ -22,7 +24,19 @@ bridgeConfig = configManager.bridgeConfig.yaml_config
 virtual_lights = Blueprint('virtual_lights', __name__)
 
 API = '/virtual-lights/api'
+_edit_lock = threading.RLock()   # Flask serves requests on threads: one edit at a time
 MAX_NAME = 32
+
+
+def _locked(view):
+    """Run a changing route under the edit lock (read, validate and write as one step)."""
+    from functools import wraps
+
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        with _edit_lock:
+            return view(*args, **kwargs)
+    return wrapper
 
 
 def _error(message, status=400, **extra):
@@ -84,6 +98,11 @@ def _apply(changes):
 
     A blend for a light that is no longer a member is dropped with it.
     """
+    with _edit_lock:
+        return _apply_locked(changes)
+
+
+def _apply_locked(changes):
     virtuals = []
     for light in _virtual_lights_sorted():
         v = virtual.virtual_of(light)
@@ -139,6 +158,7 @@ def list_lights():
 
 @virtual_lights.route(API + '/lights', methods=['POST'])
 @flask_login.login_required
+@_locked
 def create_light():
     data = _json_body()
     if data is None:
@@ -158,6 +178,7 @@ def create_light():
 
 @virtual_lights.route(API + '/lights/<light_id>', methods=['PUT'])
 @flask_login.login_required
+@_locked
 def update_light(light_id):
     data = _json_body()
     if data is None:
@@ -182,6 +203,7 @@ def update_light(light_id):
 
 @virtual_lights.route(API + '/lights/<light_id>', methods=['DELETE'])
 @flask_login.login_required
+@_locked
 def delete_light(light_id):
     light = _virtual_light(light_id)
     if light is None:
@@ -205,6 +227,7 @@ def delete_light(light_id):
 
 @virtual_lights.route(API + '/assign', methods=['POST'])
 @flask_login.login_required
+@_locked
 def assign():
     """Move one real light to a virtual light (or to none): {"light": id, "virtual": id|null}."""
     data = _json_body()
@@ -233,6 +256,7 @@ def assign():
 
 @virtual_lights.route(API + '/blend', methods=['POST'])
 @flask_login.login_required
+@_locked
 def blend():
     """Set or clear a segment's blend: {"light": id, "with": virtual id|null, "mix": 0..100}.
 
