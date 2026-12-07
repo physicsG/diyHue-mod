@@ -73,7 +73,11 @@ class VirtualLight(object):
     @classmethod
     def from_cfg(cls, id, name, protocol_cfg):
         cfg = protocol_cfg or {}
-        return cls(id, name, cfg.get("members", []), cfg.get("blend", {}))
+        # Older virtual lights (an earlier attempt) stored their members as
+        # ``linked_lights``; read those as members so they keep working. The
+        # first save writes ``members`` and from then on that key wins.
+        members = cfg["members"] if "members" in cfg else cfg.get("linked_lights", [])
+        return cls(id, name, members, cfg.get("blend", {}))
 
     def to_cfg(self):
         return {"members": list(self.members),

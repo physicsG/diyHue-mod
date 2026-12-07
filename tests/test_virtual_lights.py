@@ -101,6 +101,26 @@ class ModelTest(unittest.TestCase):
         self.assertIsNone(v.secondary("1"))
         self.assertEqual(vl.VirtualLight.from_cfg("6", "x", None).members, [])
 
+    def test_old_linked_lights_are_read_as_members(self):
+        # The owner's earlier virtual lights (ids 51-55) look like this.
+        old = vl.VirtualLight.from_cfg("51", "Combined 1", {"linked_lights": ["1", "6"]})
+        self.assertEqual(old.members, ["1", "6"])
+        self.assertEqual(old.to_cfg(), {"members": ["1", "6"], "blend": {}})
+        # Once saved, members wins, also when emptied.
+        both = vl.VirtualLight.from_cfg("51", "x", {"members": [], "linked_lights": ["1", "6"]})
+        self.assertEqual(both.members, [])
+
+    def test_old_layout_validates_with_only_an_id_warning(self):
+        infos = {str(i): {"id": str(i), "name": "s", "protocol": "native_multi",
+                          "ip": "192.168.2.60:80" if i <= 5 else "192.168.2.71:80",
+                          "light_nr": i if i <= 5 else i - 5, "modelid": "LST002"}
+                 for i in range(1, 11)}
+        virtuals = [vl.VirtualLight.from_cfg(str(50 + n), "c%d" % n, {"linked_lights": [str(n), str(n + 5)]})
+                    for n in range(1, 6)]
+        errors, warnings = vl.validate(virtuals, infos)
+        self.assertEqual(errors, [])
+        self.assertTrue(warnings)
+
     def test_secondary_rejects_self_and_bad_mix(self):
         v = vl.VirtualLight("5", "L", ["1", "2", "3"], {"1": {"with": "5", "mix": 50}, "2": {"with": "6", "mix": 150},
                                                        "3": {"with": "", "mix": 50}})

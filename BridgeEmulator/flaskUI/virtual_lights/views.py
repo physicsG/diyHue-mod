@@ -120,6 +120,7 @@ def _apply_locked(changes):
             cfg = bridgeConfig["lights"][v.id].protocol_cfg
             cfg.update(v.to_cfg())
             cfg.pop("order", None)
+            cfg.pop("linked_lights", None)   # older format, now stored as members
     _save()
     return None
 
