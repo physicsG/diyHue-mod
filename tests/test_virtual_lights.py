@@ -92,15 +92,28 @@ class _Timer(object):
 
 class ModelTest(unittest.TestCase):
     def test_cfg_round_trip(self):
-        v = vl.VirtualLight.from_cfg(5, "Left", {"members": [1, "2"], "order": 3})
+        cfg = {"members": [1, "2"], "blend": {"2": {"with": 7, "mix": 30}}, "order": 3}   # old "order" ignored
+        v = vl.VirtualLight.from_cfg(5, "Left", cfg)
         self.assertEqual(v.id, "5")
         self.assertEqual(v.members, ["1", "2"])
-        self.assertEqual(v.to_cfg(), {"members": ["1", "2"], "order": 3})
+        self.assertEqual(v.to_cfg(), {"members": ["1", "2"], "blend": {"2": {"with": "7", "mix": 30}}})
+        self.assertEqual(v.secondary("2"), ("7", 0.3))
+        self.assertIsNone(v.secondary("1"))
         self.assertEqual(vl.VirtualLight.from_cfg("6", "x", None).members, [])
 
-    def test_sort_by_order_then_id(self):
-        vs = [vl.VirtualLight("10", "a", order=1), vl.VirtualLight("9", "b", order=1), vl.VirtualLight("20", "c", order=0)]
-        self.assertEqual([v.id for v in vl.sort_virtuals(vs)], ["20", "9", "10"])
+    def test_secondary_rejects_self_and_bad_mix(self):
+        v = vl.VirtualLight("5", "L", ["1", "2", "3"], {"1": {"with": "5", "mix": 50}, "2": {"with": "6", "mix": 150},
+                                                       "3": {"with": "", "mix": 50}})
+        self.assertIsNone(v.secondary("1"))
+        self.assertIsNone(v.secondary("2"))
+        self.assertNotIn("3", v.blend)
+
+    def test_sort_by_first_segment_then_id(self):
+        lights = setup_lights()
+        vs = [vl.VirtualLight("40", "a", ["12"]), vl.VirtualLight("41", "b", ["3", "1"]),
+              vl.VirtualLight("42", "c", []), vl.VirtualLight("43", "d", ["2"])]
+        self.assertEqual([v.id for v in vl.sort_virtuals(vs, lights)], ["41", "43", "40", "42"])
+        self.assertEqual(vl.ordered_members(vs[1], lights), ["1", "3"])
 
 
 class ValidationTest(unittest.TestCase):
@@ -177,7 +190,15 @@ class GroupingTest(unittest.TestCase):
 
     def test_stream_layout_indexes(self):
         layout = vl.build_stream_layout([vl.VirtualLight("40", "L", ["1", "13"])], self.lights)
-        self.assertEqual(sorted(layout["40"]), [(ESP_A, 0), (ESP_B, 2)])
+        self.assertEqual(sorted(layout), [(ESP_A, 0, "40", None, 0.0), (ESP_B, 2, "40", None, 0.0)])
+
+    def test_stream_layout_blend_and_stream_ids(self):
+        vs = [vl.VirtualLight("40", "L", ["1"], {"1": {"with": "41", "mix": 25}}),
+              vl.VirtualLight("41", "R", ["2"], {"2": {"with": "99", "mix": 50}}),   # partner missing: no blend
+              vl.VirtualLight("42", "X", ["3"])]
+        layout = vl.build_stream_layout(vs, self.lights, stream_ids=["41"])
+        # segment 1 is streamed because its blend partner 41 is; 42 is not in the stream
+        self.assertEqual(sorted(layout), [(ESP_A, 0, "40", "41", 0.25), (ESP_A, 1, "41", None, 0.0)])
 
     def test_list_devices(self):
         devices = vl.list_devices(self.lights, [vl.VirtualLight("40", "L", ["2"])])
@@ -204,6 +225,50 @@ class PacketTest(unittest.TestCase):
             vl.build_packet({i: (0, 0, 0) for i in range(11)})
         with self.assertRaises(ValueError):
             vl.build_packet({10: (0, 0, 0)})
+
+
+class BlendTest(unittest.TestCase):
+    def test_blend_rgb(self):
+        self.assertEqual(vl.blend_rgb((255, 0, 0), (0, 0, 255), 0.0), (255, 0, 0))
+        self.assertEqual(vl.blend_rgb((255, 0, 0), (0, 0, 255), 1.0), (0, 0, 255))
+        self.assertEqual(vl.blend_rgb((200, 0, 100), (0, 100, 0), 0.25), (150, 25, 75))
+
+    def test_blend_levels(self):
+        red, blue = (255, 0, 0), (0, 0, 255)
+        self.assertEqual(vl.blend_levels((True, 200, red), (True, 100, blue), 0.5), (True, 150, (128, 0, 128)))
+        # off side: brightness 0, colour of the lit side
+        self.assertEqual(vl.blend_levels((True, 200, red), (False, 100, blue), 0.25), (True, 150, red))
+        self.assertEqual(vl.blend_levels((False, 200, red), (True, 100, blue), 0.5), (True, 50, blue))
+        self.assertEqual(vl.blend_levels((False, 200, red), (False, 100, blue), 0.5)[0], False)
+
+    def test_blend_validation(self):
+        lights = setup_lights()
+        ok = [vl.VirtualLight("40", "L", ["1"], {"1": {"with": "41", "mix": 40}}), vl.VirtualLight("41", "R", ["2"])]
+        self.assertEqual(vl.validate(ok, lights), ([], []))
+        own = [vl.VirtualLight("40", "L", ["1"], {"1": {"with": "40", "mix": 40}})]
+        errors, _ = vl.validate(own, lights)
+        self.assertIn("must differ", errors[0])
+        bad_mix = [vl.VirtualLight("40", "L", ["1"], {"1": {"with": "41", "mix": 101}}), vl.VirtualLight("41", "R")]
+        errors, _ = vl.validate(bad_mix, lights)
+        self.assertIn("0..100", errors[0])
+        dangling = [vl.VirtualLight("40", "L", ["1"], {"1": {"with": "77", "mix": 10}, "5": {"with": "41", "mix": 1}}),
+                    vl.VirtualLight("41", "R")]
+        errors, warnings = vl.validate(dangling, lights)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(warnings), 2)
+        # the blend partner may own other segments; the primary rule still holds
+        twice = [vl.VirtualLight("40", "L", ["1"], {"1": {"with": "41", "mix": 40}}), vl.VirtualLight("41", "R", ["1"])]
+        errors, _ = vl.validate(twice, lights)
+        self.assertIn("already a member", errors[0])
+
+    def test_rest_targets(self):
+        lights = setup_lights()
+        vs = [vl.VirtualLight("40", "L", ["1", "2"], {"2": {"with": "41", "mix": 50}}),
+              vl.VirtualLight("41", "R", ["11"]), vl.VirtualLight("42", "X", ["3"])]
+        t40 = [(i["id"], p, s, m) for i, p, s, m in vl.rest_targets("40", vs, lights)]
+        self.assertEqual(t40, [("1", "40", None, 0.0), ("2", "40", "41", 0.5)])
+        t41 = sorted((i["id"], p, s, m) for i, p, s, m in vl.rest_targets("41", vs, lights))
+        self.assertEqual(t41, [("11", "41", None, 0.0), ("2", "40", "41", 0.5)])
 
 
 class StreamSenderTest(unittest.TestCase):
@@ -269,6 +334,34 @@ class StreamSenderTest(unittest.TestCase):
         self.assertEqual(sender.errors, 2)
         sock.fail = False
         self.assertEqual(sender.send(now=1.01), 2)   # still dirty, sent on the next read
+
+    def test_blended_segment_follows_both_sides(self):
+        vs = [vl.VirtualLight("40", "L", ["1", "2"], {"2": {"with": "42", "mix": 50}}),
+              vl.VirtualLight("42", "B", ["11"])]
+        sender = vl.VirtualStreamSender(vl.build_stream_layout(vs, self.lights), sock=self.sock)
+        sender.set_colour("40", (200, 0, 0))
+        sender.set_colour("42", (0, 0, 100))
+        self.assertEqual(sender.send(now=1.0), 2)
+        by_ip = {addr[0]: data for data, addr in self.sock.sent}
+        self.assertEqual(by_ip[ESP_A], bytes([0, 200, 0, 0, 1, 100, 0, 50]))   # segment 2 = 50 % mix
+        self.sock.sent.clear()
+        # Only the secondary changes: ESP A (blended segment) and ESP B are both resent, in one packet each.
+        sender.set_colour("42", (0, 0, 200))
+        self.assertEqual(sender.send(now=1.1), 2)
+        by_ip = {addr[0]: data for data, addr in self.sock.sent}
+        self.assertEqual(by_ip[ESP_A], bytes([0, 200, 0, 0, 1, 100, 0, 100]))
+        self.sock.sent.clear()
+        # Only the primary changes: ESP B is not touched.
+        sender.set_colour("40", (0, 200, 0))
+        sender.send(now=1.2)
+        self.assertEqual([addr[0] for _, addr in self.sock.sent], [ESP_A])
+
+    def test_blend_with_one_side_known(self):
+        vs = [vl.VirtualLight("40", "L", ["1"], {"1": {"with": "42", "mix": 50}}), vl.VirtualLight("42", "B", [])]
+        sender = vl.VirtualStreamSender(vl.build_stream_layout(vs, self.lights), sock=self.sock)
+        sender.set_colour("42", (0, 0, 90))
+        sender.send(now=1.0)
+        self.assertEqual(self.sock.sent[0][0], bytes([0, 0, 0, 90]))
 
     def test_closed_sender_sends_nothing(self):
         self.sender.set_colour("40", (1, 2, 3))
@@ -465,6 +558,48 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(len(sent), 4)   # white to 2 ESPs, then back to 2 ESPs
         self.assertEqual(sent[0][1]["1"]["bri"], 254)
         self.assertEqual(sent[2][1]["1"], {"on": True, "transitiontime": 0, "bri": 50, "xy": [0.6, 0.3]})
+
+    def test_state_rgb(self):
+        self.assertEqual(virtual.state_rgb({"on": False, "bri": 254}), "#000000")
+        self.assertEqual(virtual.state_rgb({"on": True, "bri": 254, "colormode": "hs", "hue": 0, "sat": 254}), "#ff0000")
+        red = virtual.state_rgb({"on": True, "bri": 254, "colormode": "xy", "xy": [0.675, 0.322]})
+        self.assertGreater(int(red[1:3], 16), 200)
+        self.assertLess(int(red[5:7], 16), 60)
+        warm = virtual.state_rgb({"on": True, "bri": 254, "colormode": "ct", "ct": 454})
+        self.assertGreater(int(warm[1:3], 16), int(warm[5:7], 16))
+
+    def test_set_light_updates_blended_segments(self):
+        # segment 2 (member of 40) blends 50 % with 41; changing 41 must resend segment 2 too
+        self.lights["40"].protocol_cfg["blend"] = {"2": {"with": "41", "mix": 50}}
+        self.lights["40"].state.update({"on": True, "bri": 200, "colormode": "hs", "hue": 0, "sat": 254})
+        self.lights["41"].state.update({"on": True, "bri": 100, "colormode": "hs", "hue": 43690, "sat": 254})
+        virtual.set_light(self.lights["41"], {"on": True, "bri": 100, "transitiontime": 2})
+        self.timer.fire()
+        payloads = dict(self.calls)
+        self.assertEqual(sorted(payloads[ESP_A]), ["2", "3"])
+        self.assertEqual(payloads[ESP_A]["3"], {"on": True, "bri": 100, "transitiontime": 2})
+        seg = payloads[ESP_A]["2"]
+        self.assertEqual(seg["bri"], 150)
+        self.assertEqual(seg["transitiontime"], 2)
+        self.assertEqual(len(seg["xy"]), 2)
+        self.assertEqual(sorted(payloads[ESP_B]), ["2"])   # light 12, member of 41
+        self.assertEqual(self.lights["2"].state["bri"], 150)
+
+    def test_open_stream_blend_partner_outside_stream(self):
+        self.lights["40"].protocol_cfg["blend"] = {"2": {"with": "41", "mix": 100}}
+        self.lights["41"].state.update({"on": True, "bri": 254, "colormode": "hs", "hue": 43690, "sat": 254})
+        stream = virtual.open_stream([self.lights["40"]])
+        try:
+            stream._sock = FakeSocket()
+            stream._own_sock = False
+            stream.set_colour("40", (255, 0, 0))
+            stream.send(1.0)
+            by_ip = {addr[0]: data for data, addr in stream._sock.sent}
+            self.assertEqual(by_ip[ESP_A][:4], bytes([0, 255, 0, 0]))
+            self.assertEqual(by_ip[ESP_A][4], 1)
+            self.assertGreater(by_ip[ESP_A][7], 200)   # segment 2 shows 41's blue (mix 100 %)
+        finally:
+            stream.close()
 
     def test_test_refused_while_streaming(self):
         stream = virtual.open_stream([self.lights["40"]])

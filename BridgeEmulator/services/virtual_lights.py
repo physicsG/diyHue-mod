@@ -2,8 +2,11 @@
 
 A virtual light is an ordinary diyHue light (protocol ``virtual``) whose
 *members* are real lights. Setting it, through the REST API or an
-entertainment stream, sets every member to its colour. Each real light is a
-member of at most one virtual light, so there is no blending.
+entertainment stream, sets every member to its colour. Each real light is the
+member (its *primary*) of at most one virtual light. Optionally a member can
+also blend with a second virtual light: its colour is then
+``lerp(primary, secondary, mix)`` in RGB, brightness blended the same way
+(mix 0 % = primary only, 100 % = secondary only).
 
 This module is the pure part: it imports only the standard library, so it can
 be tested with ``python -m unittest`` and no installed packages. It knows
@@ -16,16 +19,22 @@ plain dicts ("light infos"):
 Building blocks:
 
 * ``VirtualLight`` and ``validate``: the model and its rules (a member in at
-  most one virtual light, members must be supported, at most 10 lights per
-  ESP device, a warning for virtual light ids above 50).
+  most one virtual light, a blend partner different from the primary, mix
+  0..100, members must be supported, at most 10 lights per ESP device, a
+  warning for virtual light ids above 50).
 * ``MEMBER_PROTOCOLS``: the per-protocol hook. Only ``native_multi`` (diyHue's
   ESP firmware) is supported for now; another protocol is added by giving it
   an entry here.
 * ``group_members_by_device`` / ``build_stream_layout`` / ``build_packet``:
   member lights per physical device and the UDP packet for one device.
+  ``sort_virtuals`` orders virtual lights by their first segment on the
+  devices (device, then light_nr); there is no separate order.
 * ``VirtualStreamSender``: during entertainment streaming, one UDP packet per
-  device per read with all its segments from all virtual lights, latest frame
-  wins, keepalive at most 0.5 s apart.
+  device per read with all its segments from all virtual lights, blends
+  recomputed when either side changes, latest frame wins, keepalive at most
+  0.5 s apart.
+* ``blend_rgb`` / ``blend_levels`` / ``rest_targets``: the blend maths and the
+  segments a REST change of one virtual light touches.
 * ``RestCoalescer``: outside streaming, changes are collected for about 50 ms
   and then sent as one HTTP ``/state`` call per device; nothing is sent while
   a stream is active.
@@ -46,32 +55,73 @@ FORWARD_KEYS = ("on", "bri", "xy", "ct", "hue", "sat", "alert", "transitiontime"
 
 
 class VirtualLight(object):
-    """A virtual light: id, name, ordered member light ids and its position."""
+    """A virtual light: id, name, member light ids and optional blends.
 
-    def __init__(self, id, name, members=None, order=0):
+    ``blend`` maps a member id to ``{"with": <virtual id>, "mix": 0..100}``:
+    that member shows ``lerp(this light, the other light, mix %)``.
+    """
+
+    def __init__(self, id, name, members=None, blend=None):
         self.id = str(id)
         self.name = name
         self.members = [str(m) for m in (members or [])]
-        self.order = int(order)
+        self.blend = {}
+        for m, b in (blend or {}).items():
+            if isinstance(b, dict) and b.get("with") not in (None, ""):
+                self.blend[str(m)] = {"with": str(b["with"]), "mix": b.get("mix", 50)}
 
     @classmethod
     def from_cfg(cls, id, name, protocol_cfg):
         cfg = protocol_cfg or {}
-        return cls(id, name, cfg.get("members", []), cfg.get("order", 0))
+        return cls(id, name, cfg.get("members", []), cfg.get("blend", {}))
 
     def to_cfg(self):
-        return {"members": list(self.members), "order": self.order}
+        return {"members": list(self.members),
+                "blend": {m: dict(b) for m, b in self.blend.items()}}
 
     def to_dict(self):
-        return {"id": self.id, "name": self.name, "members": list(self.members), "order": self.order}
+        d = self.to_cfg()
+        d.update({"id": self.id, "name": self.name})
+        return d
+
+    def secondary(self, member):
+        """(virtual id, mix 0..1) of a member's blend, or None."""
+        b = self.blend.get(str(member))
+        if not b or b["with"] == self.id:
+            return None
+        try:
+            mix = float(b["mix"])
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= mix <= 100:
+            return None
+        return b["with"], mix / 100.0
 
     def __repr__(self):
-        return "VirtualLight(%r, %r, %r, %r)" % (self.id, self.name, self.members, self.order)
+        return "VirtualLight(%r, %r, %r, %r)" % (self.id, self.name, self.members, self.blend)
 
 
-def sort_virtuals(virtuals):
-    """Virtual lights in display/chase order (order, then numeric id)."""
-    return sorted(virtuals, key=lambda v: (v.order, _id_key(v.id)))
+def segment_key(info):
+    """Position of a real light on the devices: (device, light_nr)."""
+    handler = member_handler(info) if info else None
+    if handler is None or handler.check(info):
+        return ("~", 0, str((info or {}).get("id")))
+    return (handler.device_key(info), info["light_nr"], "")
+
+
+def ordered_members(virtual, lights_info):
+    """Member ids in device segment order (missing lights last)."""
+    return sorted(virtual.members, key=lambda m: segment_key(lights_info.get(m, {"id": m})))
+
+
+def sort_virtuals(virtuals, lights_info=None):
+    """Virtual lights in display/chase order: by their first segment, then id."""
+    lights_info = lights_info or {}
+
+    def key(v):
+        positions = [segment_key(lights_info.get(m, {"id": m})) for m in v.members]
+        return (min(positions) if positions else ("~~",), _id_key(v.id))
+    return sorted(virtuals, key=key)
 
 
 def _id_key(light_id):
@@ -142,7 +192,23 @@ def validate(virtuals, lights_info):
     virtual_ids = {v.id for v in virtuals}
     owner = {}
     per_device = {}
-    for v in sort_virtuals(virtuals):
+    for v in sort_virtuals(virtuals, lights_info):
+        for m, b in sorted(v.blend.items()):
+            if m not in v.members:
+                warnings.append("Blend for light %s in virtual light %s is ignored: it is not a member" % (m, v.id))
+            elif b["with"] == v.id:
+                errors.append("Light %s blends with its own virtual light %s; the second virtual light must differ"
+                              % (m, v.id))
+            elif b["with"] not in virtual_ids:
+                warnings.append("Light %s blends with virtual light %s, which does not exist (blend ignored)"
+                                % (m, b["with"]))
+            else:
+                try:
+                    mix = float(b["mix"])
+                except (TypeError, ValueError):
+                    mix = -1
+                if not 0 <= mix <= 100:
+                    errors.append("Light %s: mix %r must be 0..100 %%" % (m, b["mix"]))
         try:
             if int(v.id) > MAX_TV_LIGHT_ID:
                 warnings.append("Virtual light %s (%s) has id %s: the Philips TV only sees light ids 1..%d"
@@ -208,17 +274,70 @@ def group_members_by_device(virtual, lights_info):
     return out
 
 
-def build_stream_layout(virtuals, lights_info):
-    """{virtual id: [(device key, stream index), ...]} for the members that can stream."""
-    layout = {}
+def build_stream_layout(virtuals, lights_info, stream_ids=None):
+    """Segments to stream: [(device, index, primary id, secondary id or None, mix 0..1)].
+
+    ``virtuals`` are all virtual lights (blend partners are looked up among
+    them); ``stream_ids`` are the ids in the stream (None: all). A segment is
+    streamed when its primary or its blend partner is in the stream.
+    """
+    ids = {v.id for v in virtuals}
+    stream_ids = ids if stream_ids is None else {str(i) for i in stream_ids}
+    segments = []
     for v in virtuals:
-        targets = []
         for device, infos in group_members_by_device(v, lights_info).items():
             handler = member_handler(infos[0])
             for info in infos:
-                targets.append((device, handler.stream_index(info)))
-        layout[v.id] = targets
-    return layout
+                sec = v.secondary(info["id"])
+                if sec is not None and sec[0] not in ids:
+                    sec = None
+                if v.id not in stream_ids and (sec is None or sec[0] not in stream_ids):
+                    continue
+                segments.append((device, handler.stream_index(info), v.id,
+                                 sec[0] if sec else None, sec[1] if sec else 0.0))
+    return segments
+
+
+def blend_rgb(primary, secondary, mix):
+    """lerp in RGB; mix 0..1 (0 = primary)."""
+    return tuple(int(round(p + (s - p) * mix)) for p, s in zip(primary, secondary))
+
+
+def blend_levels(primary, secondary, mix):
+    """Blend two (on, bri, (r, g, b) at full brightness) for REST: (on, bri, rgb).
+
+    An off side counts as brightness 0 and does not pull the colour.
+    """
+    p_on, p_bri, p_rgb = primary
+    s_on, s_bri, s_rgb = secondary
+    p_bri = p_bri if p_on else 0
+    s_bri = s_bri if s_on else 0
+    bri = int(round(p_bri + (s_bri - p_bri) * mix))
+    if p_on and s_on:
+        rgb = blend_rgb(p_rgb, s_rgb, mix)
+    else:
+        rgb = tuple(s_rgb if s_on and not p_on else p_rgb)
+    return bri > 0, bri, rgb
+
+
+def rest_targets(virtual_id, virtuals, lights_info):
+    """Segments a change of ``virtual_id`` touches: [(info, primary id, secondary id|None, mix)].
+
+    Its own members (blended or not) and members of other virtual lights that
+    blend with it.
+    """
+    virtual_id = str(virtual_id)
+    ids = {v.id for v in virtuals}
+    out = []
+    for v in virtuals:
+        for infos in group_members_by_device(v, lights_info).values():
+            for info in infos:
+                sec = v.secondary(info["id"])
+                if sec is not None and sec[0] not in ids:
+                    sec = None
+                if v.id == virtual_id or (sec is not None and sec[0] == virtual_id):
+                    out.append((info, v.id, sec[0] if sec else None, sec[1] if sec else 0.0))
+    return out
 
 
 def build_packet(segments):
@@ -281,20 +400,29 @@ def list_devices(lights_info, virtuals=()):
 class VirtualStreamSender(object):
     """Entertainment output for the virtual lights of one stream.
 
-    ``set_colour`` only records the colour (latest wins); ``send(now)`` sends
-    one UDP packet per device that changed since the last packet, or whose
-    last packet is ``keepalive`` seconds old. Call ``send`` once per read of
-    the stream, after all frames of that read are processed, so a backlog of
-    frames becomes one packet per device.
+    ``segments`` comes from ``build_stream_layout``. ``set_colour`` only
+    records a virtual light's colour (latest wins) and marks the devices of
+    every segment that depends on it, as primary or as blend partner.
+    ``send(now)`` sends one UDP packet per device that changed since its last
+    packet, or whose last packet is ``keepalive`` seconds old. Call ``send``
+    once per read of the stream, after all frames of that read, so a backlog
+    of frames becomes one packet per device.
     """
 
-    def __init__(self, layout, sock=None, keepalive=KEEPALIVE_S, port=NATIVE_PORT):
-        self.layout = {str(k): list(v) for k, v in layout.items()}
+    def __init__(self, segments, sock=None, keepalive=KEEPALIVE_S, port=NATIVE_PORT):
+        self.segments = list(segments)
         self.keepalive = keepalive
         self.port = port
         self._sock = sock
         self._own_sock = sock is None
-        self._segments = {}      # device -> {index: (r, g, b)}
+        self._colours = {}       # virtual id -> (r, g, b)
+        self._deps = {}          # virtual id -> devices
+        self._by_device = {}     # device -> [(index, primary, secondary, mix)]
+        for device, index, primary, secondary, mix in self.segments:
+            self._by_device.setdefault(device, []).append((index, primary, secondary, mix))
+            for vid in (primary, secondary):
+                if vid is not None:
+                    self._deps.setdefault(vid, set()).add(device)
         self._dirty = set()
         self._last_sent = {}     # device -> monotonic time
         self.sent = 0
@@ -302,26 +430,37 @@ class VirtualStreamSender(object):
         self.closed = False
 
     def __contains__(self, virtual_id):
-        return str(virtual_id) in self.layout
+        return str(virtual_id) in self._deps
 
     @property
     def devices(self):
-        return sorted({device for targets in self.layout.values() for device, _ in targets})
+        return sorted(self._by_device)
 
     def set_colour(self, virtual_id, rgb):
-        targets = self.layout.get(str(virtual_id))
-        if not targets:
+        virtual_id = str(virtual_id)
+        devices = self._deps.get(virtual_id)
+        if not devices:
             return False
         colour = (_byte(rgb[0]), _byte(rgb[1]), _byte(rgb[2]))
-        for device, index in targets:
-            segs = self._segments.setdefault(device, {})
-            if segs.get(index) != colour:
-                segs[index] = colour
-                self._dirty.add(device)
+        if self._colours.get(virtual_id) != colour:
+            self._colours[virtual_id] = colour
+            self._dirty.update(devices)
         return True
 
+    def device_segments(self, device):
+        """{index: (r, g, b)} for one device from the current colours."""
+        out = {}
+        for index, primary, secondary, mix in self._by_device.get(device, ()):
+            p = self._colours.get(primary)
+            s = self._colours.get(secondary) if secondary is not None else None
+            if p is not None and s is not None:
+                out[index] = blend_rgb(p, s, mix)
+            elif p is not None or s is not None:
+                out[index] = p if p is not None else s
+        return out
+
     def packet(self, device):
-        return build_packet(self._segments.get(device, {}))
+        return build_packet(self.device_segments(device))
 
     def send(self, now=None):
         """Send what is due; returns the number of packets sent."""
@@ -329,14 +468,15 @@ class VirtualStreamSender(object):
             return 0
         now = time.monotonic() if now is None else now
         count = 0
-        for device in sorted(self._segments):
-            if not self._segments[device]:
-                continue
+        for device in sorted(self._by_device):
             due = device in self._dirty or now - self._last_sent.get(device, -1e9) >= self.keepalive
             if not due:
                 continue
+            packet = self.packet(device)
+            if not packet:
+                continue
             try:
-                self._socket().sendto(self.packet(device), (device.split(":")[0], self.port))
+                self._socket().sendto(packet, (device.split(":")[0], self.port))
             except OSError:
                 # Unreachable or buffer full: drop this packet, the next read retries.
                 self.errors += 1
