@@ -211,5 +211,53 @@ class ApiTests(Base):
         self.assertEqual(dict(calls)[ESP_A], {"1": {"on": True, "bri": 99}, "2": {"on": True, "bri": 99}})
 
 
+@unittest.skipIf(MISSING, "needs " + ", ".join(MISSING))
+class StateFetchTests(unittest.TestCase):
+    """The status poll: virtual lights take reachability from their members."""
+
+    def _light(self, id_v1, protocol, reachable, cfg):
+        return SimpleNamespace(id_v1=id_v1, name="L" + id_v1, protocol=protocol,
+                               protocol_cfg=cfg, state={"reachable": reachable, "on": True})
+
+    def _one_pass(self, lights):
+        from services import stateFetch
+
+        class Stop(Exception):
+            pass
+        with patch.object(stateFetch, "bridgeConfig", {"lights": lights, "apiUsers": {}}), \
+                patch.object(stateFetch, "sleep", side_effect=Stop):
+            with self.assertRaises(Stop):
+                stateFetch.syncWithLights(False)
+
+    def test_virtual_follows_members_old_and_new_format(self):
+        lights = {"1": self._light("1", "mqtt", True, {}),
+                  "6": self._light("6", "mqtt", False, {}),
+                  "51": self._light("51", "virtual", False, {"linked_lights": ["1", "6"]}),
+                  "52": self._light("52", "virtual", True, {"members": ["6"]}),
+                  "53": self._light("53", "virtual", True, {"members": []})}
+        self._one_pass(lights)
+        self.assertTrue(lights["51"].state["reachable"])    # one member reachable
+        self.assertFalse(lights["52"].state["reachable"])   # its only member is not
+        self.assertFalse(lights["53"].state["reachable"])   # no members
+
+    def test_lights_added_during_the_pass_do_not_stop_it(self):
+        lights = {"1": self._light("1", "mqtt", True, {})}
+        new_light = self._light("99", "mqtt", True, {})
+
+        class GrowingVirtual(object):
+            """Adds a light while the poll reads it, as MQTT discovery does at startup."""
+            id_v1, name, protocol = "2", "L2", "virtual"
+            state = {"reachable": False}
+
+            @property
+            def protocol_cfg(self):
+                lights["99"] = new_light
+                return {"members": ["1"]}
+        lights["2"] = GrowingVirtual()
+        self._one_pass(lights)
+        self.assertIs(lights["99"], new_light)
+        self.assertTrue(lights["2"].state["reachable"])
+
+
 if __name__ == "__main__":
     unittest.main()

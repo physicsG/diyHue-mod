@@ -11,8 +11,17 @@ bridgeConfig = configManager.bridgeConfig.yaml_config
 def syncWithLights(off_if_unreachable): #update Hue Bridge lights states
     while True:
         logging.info("start lights sync")
-        for key, light in bridgeConfig["lights"].items():
+        # A copy: MQTT discovery and the web UI add lights while this runs,
+        # and changing the dict during iteration killed this thread at startup.
+        for key, light in list(bridgeConfig["lights"].items()):
             protocol_name = light.protocol
+            if protocol_name == "virtual":
+                # A virtual light has no device of its own: it is reachable
+                # when at least one of its members is.
+                from lights.protocols import virtual as virtual_protocol
+                members = [bridgeConfig["lights"].get(m) for m in virtual_protocol.virtual_of(light).members]
+                light.state["reachable"] = any(m is not None and m.state.get("reachable", False) for m in members)
+                continue
             if protocol_name == "homeassistant_ws":
                 from services.homeAssistantWS import reflection_enabled
                 if reflection_enabled():
@@ -44,7 +53,7 @@ def syncWithLights(off_if_unreachable): #update Hue Bridge lights states
         sleep(10) #wait at last 10 seconds before next sync
         i = 0
         while i < 300: #sync with lights every 300 seconds or instant if one user is connected
-            for key, user in bridgeConfig["apiUsers"].items():
+            for key, user in list(bridgeConfig["apiUsers"].items()):
                 lu = user.last_use_date
                 try: #in case if last use is not a proper datetime
                     lu = datetime.strptime(lu, "%Y-%m-%dT%H:%M:%S")
