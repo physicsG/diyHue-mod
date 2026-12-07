@@ -108,11 +108,13 @@ api.add_resource(ClipV2ResourceId, '/clip/v2/resource/<string:resource>/<string:
 ### WEB INTERFACE
 from flaskUI.core.views import core
 from flaskUI.devices.views import devices
+from flaskUI.virtual_lights.views import virtual_lights
 from flaskUI.error_pages.handlers import error_pages
 from services.eventStreamer import stream
 
 app.register_blueprint(core)
 app.register_blueprint(devices)
+app.register_blueprint(virtual_lights)
 app.register_blueprint(error_pages)
 app.register_blueprint(stream)
 

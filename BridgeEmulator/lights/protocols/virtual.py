@@ -124,7 +124,7 @@ def _levels(state):
     """(on, bri, (r, g, b) at full brightness) of a light state, for blending."""
     on = bool(state.get("on", False))
     bri = state.get("bri") or 0
-    rgb = _state_rgb_tuple(dict(state, on=True), 254)
+    rgb = state_rgb_tuple(dict(state, on=True), 254)
     return on, bri, rgb
 
 
@@ -216,7 +216,7 @@ def open_stream(stream_lights):
         # A blend partner outside the stream keeps its current colour.
         for vid in {seg[i] for seg in stream.segments for i in (2, 3)} - set(stream_ids) - {None}:
             if vid in lights:
-                stream.set_colour(vid, _state_rgb_tuple(lights[vid].state))
+                stream.set_colour(vid, state_rgb_tuple(lights[vid].state))
         logging.info("virtual lights: streaming %d virtual lights to %d devices",
                      len(stream_ids), len(stream.devices))
         return stream
@@ -227,10 +227,10 @@ def open_stream(stream_lights):
 
 def state_rgb(state):
     """Approximate display colour of a light state as "#rrggbb" ("#000000" when off)."""
-    return "#%02x%02x%02x" % _state_rgb_tuple(state)
+    return "#%02x%02x%02x" % state_rgb_tuple(state)
 
 
-def _state_rgb_tuple(state, bri=None):
+def state_rgb_tuple(state, bri=None):
     """(r, g, b) 0..255 of a light state; ``bri`` overrides its brightness."""
     if not state.get("on", False):
         return (0, 0, 0)

@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>diyHue - Virtual lights</title>
+<style>
+  :root { --bg: #f4f5f7; --card: #fff; --line: #d9dce1; --text: #1d2330; --muted: #677085; --accent: #2f6fde; --bad: #c62828; --warn: #9a6700; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 14px 20px; background: var(--card); border-bottom: 1px solid var(--line); display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; }
+  header a { color: var(--accent); }
+  main { padding: 16px 20px; display: grid; gap: 16px; max-width: 1200px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; }
+  section h2 { font-size: 15px; margin: 0 0 10px; }
+  .muted { color: var(--muted); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  input[type=text] { padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; min-width: 12em; }
+  select { padding: 3px 4px; border: 1px solid var(--line); border-radius: 4px; }
+  button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  .swatch { display: inline-block; width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--line); background: #000; vertical-align: middle; }
+  .swatch.big { width: 30px; height: 30px; }
+  .chip { display: inline-block; padding: 1px 6px; margin: 1px 2px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; white-space: nowrap; }
+  .chip .swatch { width: 10px; height: 10px; border-radius: 2px; margin-right: 3px; }
+  .badge { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 11px; background: #fde7e7; color: var(--bad); }
+  .devices { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 12px; }
+  .device { border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+  .device h3 { margin: 0 0 6px; font-size: 14px; }
+  .msgs div { padding: 6px 10px; border-radius: 4px; margin-bottom: 6px; }
+  .msgs .error { background: #fde7e7; color: var(--bad); }
+  .msgs .warning { background: #fff4d6; color: var(--warn); }
+  .msgs .info { background: #e7f0fd; color: #1c4a96; }
+  input[type=range] { width: 110px; vertical-align: middle; }
+  .mix { display: inline-block; width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Virtual lights</h1>
+  <span class="muted">Real lights that switch together as one diyHue light. Members: ESP strip segments (native_multi).</span>
+  <a href="/">Back to the diyHue interface</a>
+</header>
+<main>
+  <div class="msgs" id="msgs"></div>
+
+  <section>
+    <h2>Virtual lights</h2>
+    <form class="row" id="create-form">
+      <input type="text" id="create-name" maxlength="32" placeholder="Name of the new virtual light">
+      <button class="primary" type="submit">Create</button>
+      <span class="muted">Listed in the order of their first segment on the devices.</span>
+    </form>
+    <table>
+      <thead><tr><th></th><th>Id</th><th>Name</th><th>Segments</th><th></th></tr></thead>
+      <tbody id="virtual-list"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Devices</h2>
+    <p class="muted">Assign each segment to one virtual light. Optionally blend it with a second virtual light:
+      0&nbsp;% shows the first one only, 100&nbsp;% the second one only.</p>
+    <div class="devices" id="devices"></div>
+  </section>
+
+  <section>
+    <h2>Live preview and test</h2>
+    <div class="row">
+      <label><input type="checkbox" id="live" checked> Live preview (2 per second)</label>
+      <button id="chase">Chase all virtual lights</button>
+      <span class="muted" id="stream-status"></span>
+    </div>
+  </section>
+</main>
+
+{% raw %}
+<script>
+(function () {
+  "use strict";
+  var API = "/virtual-lights/api";
+  var state = null;
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (k === "text") node.textContent = attrs[k];
+      else if (k === "class") node.className = attrs[k];
+      else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+      else if (attrs[k] !== null && attrs[k] !== undefined && attrs[k] !== false) node.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
+    });
+    (children || []).forEach(function (c) { if (c) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+    return node;
+  }
+
+  function message(kind, text) {
+    var box = document.getElementById("msgs");
+    box.appendChild(el("div", {"class": kind, text: text}));
+  }
+
+  function call(method, path, body) {
+    var opts = {method: method, credentials: "same-origin", headers: {"Accept": "application/json"}};
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(API + path, opts).then(function (res) {
+      var type = res.headers.get("Content-Type") || "";
+      if (res.redirected || type.indexOf("application/json") < 0) {
+        throw new Error("Not logged in: log in to the diyHue web interface first (/login), then reload this page.");
+      }
+      return res.json().then(function (data) {
+        if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+        return data;
+      });
+    });
+  }
+
+  function act(method, path, body) {
+    return call(method, path, body).then(function (data) {
+      if (data && data.virtual_lights && data.devices) render(data); else load();
+      return data;
+    }).catch(function (e) { render(state); message("error", e.message); });
+  }
+
+  function load() {
+    return call("GET", "/state").then(render).catch(function (e) { message("error", e.message); });
+  }
+
+  function virtualName(id) {
+    var v = (state.virtual_lights || []).filter(function (x) { return x.id === id; })[0];
+    return v ? v.name + " (" + v.id + ")" : "virtual light " + id;
+  }
+
+  function render(data) {
+    if (!data) return;
+    state = data;
+    var box = document.getElementById("msgs");
+    box.textContent = "";
+    data.errors.forEach(function (t) { message("error", t); });
+    data.warnings.forEach(function (t) { message("warning", t); });
+    renderVirtuals();
+    renderDevices();
+    document.getElementById("stream-status").textContent = data.streaming.length
+      ? "Entertainment stream active on " + data.streaming.join(", ") + " (tests are blocked)" : "";
+  }
+
+  function renderVirtuals() {
+    var body = document.getElementById("virtual-list");
+    body.textContent = "";
+    if (!state.virtual_lights.length) {
+      body.appendChild(el("tr", {}, [el("td", {colspan: 5, "class": "muted", text: "No virtual lights yet."})]));
+    }
+    state.virtual_lights.forEach(function (v) {
+      var name = el("input", {type: "text", value: v.name, maxlength: 32});
+      var chips = v.members.map(function (m) {
+        var label = m.exists ? (m.name + " #" + m.light_nr) : ("light " + m.id + " (missing)");
+        if (m.blend) label += " ↔ " + m.blend.with + " " + m.blend.mix + "%";
+        return el("span", {"class": "chip"}, [el("span", {"class": "swatch", "data-light": m.id}), label]);
+      });
+      body.appendChild(el("tr", {}, [
+        el("td", {}, [el("span", {"class": "swatch big", "data-virtual": v.id})]),
+        el("td", {}, [v.id, v.tv_visible ? null : el("span", {"class": "badge", text: "TV sees ids 1-50 only"})]),
+        el("td", {}, [el("div", {"class": "row"}, [name, el("button", {text: "Rename", onclick: function () {
+          act("PUT", "/lights/" + v.id, {name: name.value});
+        }})])]),
+        el("td", {}, chips.length ? chips : [el("span", {"class": "muted", text: "no segments"})]),
+        el("td", {}, [el("div", {"class": "row"}, [
+          el("button", {text: "Flash", disabled: !v.members.length, onclick: function () {
+            call("POST", "/lights/" + v.id + "/flash", {}).catch(function (e) { message("error", e.message); });
+          }}),
+          el("button", {"class": "danger", text: "Delete", onclick: function () {
+            if (confirm("Delete virtual light " + v.name + " (" + v.id + ")? Its segments become unassigned.")) {
+              act("DELETE", "/lights/" + v.id);
+            }
+          }})
+        ])])
+      ]));
+    });
+  }
+
+  function options(selected, exclude, emptyLabel) {
+    var list = [el("option", {value: "", text: emptyLabel})];
+    state.virtual_lights.forEach(function (v) {
+      if (v.id === exclude) return;
+      list.push(el("option", {value: v.id, text: v.name + " (" + v.id + ")", selected: v.id === selected}));
+    });
+    return list;
+  }
+
+  function blendOf(lightId, owner) {
+    var v = state.virtual_lights.filter(function (x) { return x.id === owner; })[0];
+    if (!v) return null;
+    var m = v.members.filter(function (x) { return x.id === lightId; })[0];
+    return m ? m.blend : null;
+  }
+
+  function renderDevices() {
+    var box = document.getElementById("devices");
+    box.textContent = "";
+    if (!state.devices.length) {
+      box.appendChild(el("p", {"class": "muted", text: "No native_multi devices found. Add the ESPs to diyHue first (light search)."}));
+    }
+    state.devices.forEach(function (d) {
+      var rows = d.lights.map(function (l) {
+        var primary = el("select", {disabled: !l.supported}, options(l.virtual, null, "— none —"));
+        primary.addEventListener("change", function () {
+          act("POST", "/assign", {light: l.id, virtual: primary.value || null});
+        });
+        var b = l.virtual ? blendOf(l.id, l.virtual) : null;
+        var partner = el("select", {disabled: !l.virtual}, options(b ? b.with : "", l.virtual, "no blend"));
+        var mix = el("input", {type: "range", min: 0, max: 100, step: 5, value: b ? b.mix : 50, disabled: !b});
+        var mixLabel = el("span", {"class": "mix", text: (b ? b.mix : 50) + "%"});
+        function sendBlend() {
+          act("POST", "/blend", {light: l.id, "with": partner.value || null, mix: Number(mix.value)});
+        }
+        partner.addEventListener("change", sendBlend);
+        mix.addEventListener("input", function () { mixLabel.textContent = mix.value + "%"; });
+        mix.addEventListener("change", sendBlend);
+        return el("tr", {}, [
+          el("td", {}, [el("span", {"class": "swatch", "data-light": l.id})]),
+          el("td", {}, ["#" + l.light_nr + " ", el("span", {"class": "muted", text: l.name + " (id " + l.id + ")"}),
+                        l.problem ? el("div", {"class": "badge", text: l.problem}) : null]),
+          el("td", {}, [primary]),
+          el("td", {}, [partner, " ", mix, mixLabel])
+        ]);
+      });
+      box.appendChild(el("div", {"class": "device"}, [
+        el("h3", {text: d.ip + (d.mac ? "  ·  " + d.mac : "")}),
+        el("div", {"class": "muted", text: d.lights.length + " of max " + state.max_lights_per_device + " segments"},
+           [d.too_many ? el("span", {"class": "badge", text: " too many for the firmware"}) : null]),
+        el("table", {}, [
+          el("thead", {}, [el("tr", {}, [el("th"), el("th", {text: "Segment"}), el("th", {text: "Virtual light"}), el("th", {text: "Blend with / mix"})])]),
+          el("tbody", {}, rows)
+        ])
+      ]));
+    });
+  }
+
+  function paint(selector, colour) {
+    document.querySelectorAll(selector).forEach(function (n) { n.style.background = colour; });
+  }
+
+  function poll() {
+    if (!document.getElementById("live").checked || document.hidden) return;
+    call("GET", "/preview").then(function (p) {
+      p.virtual_lights.forEach(function (v) {
+        paint('[data-virtual="' + v.id + '"]', v.rgb);
+        v.members.forEach(function (m) { paint('[data-light="' + m.id + '"]', m.rgb); });
+      });
+      document.getElementById("stream-status").textContent = p.streaming.length
+        ? "Entertainment stream active on " + p.streaming.join(", ") + " (tests are blocked)" : "";
+    }).catch(function () { /* the next poll retries */ });
+  }
+
+  document.getElementById("create-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var input = document.getElementById("create-name");
+    act("POST", "/lights", {name: input.value}).then(function (data) {
+      input.value = "";
+      if (data && data.warnings) data.warnings.forEach(function (t) { message("warning", t); });
+    });
+  });
+  document.getElementById("chase").addEventListener("click", function () {
+    call("POST", "/chase", {}).catch(function (e) { message("error", e.message); });
+  });
+
+  load();
+  setInterval(poll, 500);
+})();
+</script>
+{% endraw %}
+</body>
+</html>
