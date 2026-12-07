@@ -86,7 +86,6 @@ def _state():
                              "ip": info.get(m, {}).get("ip"), "light_nr": info.get(m, {}).get("light_nr"),
                              "exists": m in info, "blend": v.blend.get(m)}
                             for m in core.ordered_members(v, info)]
-        entry["tv_visible"] = v.id.isdigit() and int(v.id) <= core.MAX_TV_LIGHT_ID
         result.append(entry)
     return {"virtual_lights": result, "devices": core.list_devices(info, virtuals),
             "errors": errors, "warnings": warnings, "streaming": virtual.streaming_devices(),
@@ -167,14 +166,21 @@ def create_light():
     from lights.discover import addNewLight
     existing = _virtual_lights_sorted()
     name = str(data.get("name") or "Virtual light %d" % (len(existing) + 1)).strip()[:MAX_NAME]
-    new_id = addNewLight(virtual.MODELID, name, virtual.PROTOCOL, {"members": [], "blend": {}})
+    wanted = data.get("id")
+    if wanted in (None, ""):
+        wanted = None
+    else:
+        wanted = str(wanted).strip()
+        if not wanted.isdigit() or not 1 <= int(wanted) <= 999:
+            return _error("The id must be a number from 1 to 999")
+        wanted = str(int(wanted))
+        if wanted in bridgeConfig["lights"]:
+            return _error("Light id %s is already in use" % wanted, 409)
+    new_id = addNewLight(virtual.MODELID, name, virtual.PROTOCOL, {"members": [], "blend": {}}, light_id=wanted)
     if not new_id:
         return _error("Could not create the light", 500)
     logging.info("virtual light %s (%s) created", new_id, name)
-    warnings = []
-    if int(new_id) > core.MAX_TV_LIGHT_ID:
-        warnings.append("Light id %s is above %d: the Philips TV will not see it" % (new_id, core.MAX_TV_LIGHT_ID))
-    return jsonify({"id": new_id, "name": name, "warnings": warnings}), 201
+    return jsonify({"id": new_id, "name": name, "warnings": []}), 201
 
 
 @virtual_lights.route(API + '/lights/<light_id>', methods=['PUT'])

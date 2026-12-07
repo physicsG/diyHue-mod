@@ -160,6 +160,15 @@ class ApiTests(Base):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Virtual lights", response.data)
 
+    def test_create_with_a_chosen_id(self):
+        r = self.post("/lights", {"name": "Top 6", "id": "56"})
+        self.assertEqual(r.status_code, 201, r.json)
+        self.assertEqual(r.json["id"], "56")
+        self.assertEqual(self.config["lights"]["56"].protocol, "virtual")
+        self.assertEqual(self.post("/lights", {"name": "Again", "id": "56"}).status_code, 409)
+        self.assertEqual(self.post("/lights", {"name": "Bad", "id": "5x"}).status_code, 400)
+        self.assertEqual(self.post("/lights", {"name": "Taken", "id": "1"}).status_code, 409)
+
     def test_create_assign_blend_delete(self):
         r = self.post("/lights", {"name": "Left"})
         self.assertEqual(r.status_code, 201, r.json)

@@ -115,6 +115,7 @@
       <h2>Virtual lights <span class="muted" id="vcount"></span></h2>
       <form class="row" id="create-form">
         <input class="grow" type="text" id="create-name" maxlength="32" placeholder="Name, such as Couch left">
+        <input type="text" id="create-id" inputmode="numeric" maxlength="3" placeholder="Id" title="Optional light id; empty: the lowest free id" style="width:4.5em">
         <button class="primary" type="submit">Create</button>
       </form>
       <div class="vlist" id="virtual-list"></div>
@@ -226,13 +227,7 @@
     var box = document.getElementById("msgs");
     box.textContent = "";
     state.errors.forEach(function (t) { box.appendChild(el("div", {"class": "msg error", text: t})); });
-    var hidden = state.virtual_lights.filter(function (v) { return !v.tv_visible; });
-    var rest = state.warnings.filter(function (t) { return t.indexOf("only sees light ids") < 0; });
-    if (hidden.length) {
-      rest.unshift(hidden.length + (hidden.length === 1 ? " virtual light has" : " virtual lights have") +
-        " an id above 50 (" + hidden.map(function (v) { return v.id; }).join(", ") +
-        "): the Philips TV only sees light ids 1-50, so Hue Sync on the TV cannot use " + (hidden.length === 1 ? "it." : "them."));
-    }
+    var rest = state.warnings;
     if (rest.length === 1) box.appendChild(el("div", {"class": "msg warning", text: rest[0]}));
     else if (rest.length > 1) {
       box.appendChild(el("div", {"class": "msg warning"}, [el("details", {}, [
@@ -265,7 +260,6 @@
             el("span", {"class": "muted small", style: "white-space:nowrap", text: "id " + v.id})
           ]),
           el("div", {"class": "row members", style: "flex-wrap:nowrap;gap:6px"}, [
-            v.tv_visible ? null : el("span", {"class": "badge warn", title: "The Philips TV only sees light ids 1-50", text: "not on TV"}),
             el("span", {"class": "muted small grow", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: where.join(", "),
                         text: v.members.length ? v.members.length + " segment" + (v.members.length === 1 ? "" : "s") + ": " + where.join(", ") : "no segments yet"})
           ])
@@ -398,8 +392,12 @@
 
   document.getElementById("create-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
-    var input = document.getElementById("create-name");
-    act("POST", "/lights", {name: input.value}).then(function () { input.value = ""; });
+    var input = document.getElementById("create-name"), idInput = document.getElementById("create-id");
+    var body = {name: input.value};
+    if (idInput.value.trim()) body.id = idInput.value.trim();
+    call("POST", "/lights", body).then(function () {
+      input.value = ""; idInput.value = ""; load();
+    }).catch(function (e) { toast(e.message); });
   });
   document.getElementById("chase").addEventListener("click", function () {
     call("POST", "/chase", {}).catch(function (e) { toast(e.message); });

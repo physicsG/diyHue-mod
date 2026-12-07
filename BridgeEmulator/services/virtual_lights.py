@@ -45,7 +45,6 @@ import time
 
 NATIVE_PORT = 2100
 MAX_LIGHTS_PER_DEVICE = 10   # firmware: state lights[10], packetBuffer[46], no bounds checks
-MAX_TV_LIGHT_ID = 50         # the Philips TV parses light ids 1..50 only
 KEEPALIVE_S = 0.5            # firmware leaves entertainment mode after 1.5 s without a packet
 COALESCE_S = 0.05
 GRADIENT_MODELS = ("LCX001", "LCX002", "LCX003", "915005987201", "LCX004", "LCX006")
@@ -213,12 +212,6 @@ def validate(virtuals, lights_info):
                     mix = -1
                 if not 0 <= mix <= 100:
                     errors.append("Light %s: mix %r must be 0..100 %%" % (m, b["mix"]))
-        try:
-            if int(v.id) > MAX_TV_LIGHT_ID:
-                warnings.append("Virtual light %s (%s) has id %s: the Philips TV only sees light ids 1..%d"
-                                % (v.id, v.name, v.id, MAX_TV_LIGHT_ID))
-        except ValueError:
-            pass
         seen = set()
         for m in v.members:
             if m in seen:

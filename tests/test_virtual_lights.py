@@ -110,7 +110,7 @@ class ModelTest(unittest.TestCase):
         both = vl.VirtualLight.from_cfg("51", "x", {"members": [], "linked_lights": ["1", "6"]})
         self.assertEqual(both.members, [])
 
-    def test_old_layout_validates_with_only_an_id_warning(self):
+    def test_old_layout_validates_cleanly(self):
         infos = {str(i): {"id": str(i), "name": "s", "protocol": "native_multi",
                           "ip": "192.168.2.60:80" if i <= 5 else "192.168.2.71:80",
                           "light_nr": i if i <= 5 else i - 5, "modelid": "LST002"}
@@ -119,7 +119,8 @@ class ModelTest(unittest.TestCase):
                     for n in range(1, 6)]
         errors, warnings = vl.validate(virtuals, infos)
         self.assertEqual(errors, [])
-        self.assertTrue(warnings)
+        # The owner's TV sees ids 51-55, so ids above 50 give no warning.
+        self.assertEqual(warnings, [])
 
     def test_secondary_rejects_self_and_bad_mix(self):
         v = vl.VirtualLight("5", "L", ["1", "2", "3"], {"1": {"with": "5", "mix": 50}, "2": {"with": "6", "mix": 150},
@@ -185,11 +186,10 @@ class ValidationTest(unittest.TestCase):
         errors, _ = vl.validate([vl.VirtualLight("40", "L", ["1"])], self.lights)
         self.assertIn("gradient", errors[0])
 
-    def test_id_above_50_warns(self):
-        errors, warnings = vl.validate([vl.VirtualLight("51", "L", ["1"])], self.lights)
-        self.assertEqual(errors, [])
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("1..50", warnings[0])
+    def test_id_above_50_is_fine(self):
+        # The owner's Philips TV uses virtual lights 51-55 in Hue Sync.
+        errors, warnings = vl.validate([vl.VirtualLight("56", "L", ["1"])], self.lights)
+        self.assertEqual((errors, warnings), ([], []))
 
     def test_missing_member_warns(self):
         errors, warnings = vl.validate([vl.VirtualLight("40", "L", ["99"])], self.lights)

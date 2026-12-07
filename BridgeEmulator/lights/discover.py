@@ -82,7 +82,7 @@ def find_hosts(port: int) -> List[str]:
     """
     return [f'{host}:{port}' for host, port in iter_ips(port) if scanHost(host, port) == 0]
 
-def addNewLight(modelid: str, name: str, protocol: str, protocol_cfg: Dict) -> Union[int, bool]:
+def addNewLight(modelid: str, name: str, protocol: str, protocol_cfg: Dict, light_id: str = None) -> Union[int, bool]:
     """
     Add a new light to the bridge configuration.
 
@@ -91,11 +91,14 @@ def addNewLight(modelid: str, name: str, protocol: str, protocol_cfg: Dict) -> U
         name (str): The name of the light.
         protocol (str): The protocol used by the light.
         protocol_cfg (Dict): The protocol configuration.
+        light_id (str): Optional id for the light; it must be free. Default: the lowest free id.
 
     Returns:
-        Union[int, bool]: The ID of the new light or False if the model ID is not found.
+        Union[int, bool]: The ID of the new light or False if the model ID is not found or the id is taken.
     """
-    newLightID = nextFreeId(bridgeConfig, "lights")
+    if light_id is not None and str(light_id) in bridgeConfig["lights"]:
+        return False
+    newLightID = str(light_id) if light_id is not None else nextFreeId(bridgeConfig, "lights")
     if modelid in lightTypes:
         # The catalog entries are shared templates. Copy before filling in this light,
         # or every light of this model keeps one state/config object.
