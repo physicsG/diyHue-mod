@@ -12,6 +12,18 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "BridgeEmulator"))
 
 from services import virtual_lights as vl  # noqa: E402
+import logManager  # noqa: E402  (standard library only)
+logManager.logger.configure_logger("CRITICAL")
+from unittest.mock import patch  # noqa: E402
+import importlib.util  # noqa: E402
+
+# lights/protocols/__init__.py imports every protocol (requests, paho, ...), so
+# load virtual.py on its own; it needs only logManager and the core.
+_spec = importlib.util.spec_from_file_location(
+    "virtual_protocol_under_test",
+    Path(__file__).resolve().parents[1] / "BridgeEmulator" / "lights" / "protocols" / "virtual.py")
+virtual = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(virtual)
 
 ESP_A = "192.168.1.20"
 ESP_B = "192.168.1.21"
@@ -44,6 +56,9 @@ class FakeSocket(object):
         if self.fail:
             raise OSError("unreachable")
         self.sent.append((bytes(data), addr))
+
+    def close(self):
+        self.closed = True
 
 
 class FakeTimer(object):
@@ -360,6 +375,104 @@ class RestCoalescerTest(unittest.TestCase):
         xy[0] = 0.9
         self.timer.fire()
         self.assertEqual(self.calls[0][1]["1"]["xy"], [0.1, 0.2])
+
+
+class FakeLight(object):
+    """The attributes of HueObjects.Light that the virtual protocol uses."""
+
+    def __init__(self, id_v1, protocol, protocol_cfg, name=None, modelid="LST002"):
+        self.id_v1 = id_v1
+        self.name = name or "light " + id_v1
+        self.protocol = protocol
+        self.protocol_cfg = protocol_cfg
+        self.modelid = modelid
+        self.state = {"on": False, "bri": 1, "xy": [0.0, 0.0], "ct": 300, "hue": 0, "sat": 0,
+                      "colormode": "ct", "mode": "homeautomation", "reachable": True}
+
+
+class ProtocolTest(unittest.TestCase):
+    """lights.protocols.virtual against fake Light objects (no configManager)."""
+
+    def setUp(self):
+        self.lights = {}
+        for lid, info in setup_lights().items():
+            self.lights[lid] = FakeLight(lid, info["protocol"], {k: info[k] for k in ("ip", "light_nr", "mac") if k in info})
+        self.lights["40"] = FakeLight("40", "virtual", {"members": ["1", "2", "11"], "order": 0}, modelid="LCT015")
+        self.lights["41"] = FakeLight("41", "virtual", {"members": ["3", "12"], "order": 1}, modelid="LCT015")
+        self.calls = []
+        self.timer = FakeTimer()
+        coalescer = vl.RestCoalescer(lambda d, p: self.calls.append((d, p)), timer=self.timer,
+                                     is_streaming=virtual.is_streaming)
+        for p in (patch.object(virtual, "_bridge_lights", lambda: self.lights),
+                  patch.object(virtual, "coalescer", coalescer)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_set_light_coalesces_and_mirrors(self):
+        virtual.set_light(self.lights["40"], {"on": True, "bri": 120, "xy": [0.6, 0.3]})
+        virtual.set_light(self.lights["41"], {"on": False})
+        self.assertEqual(self.calls, [])   # nothing on the calling thread
+        self.timer.fire()
+        self.assertEqual(dict(self.calls), {
+            ESP_A: {"1": {"on": True, "bri": 120, "xy": [0.6, 0.3]}, "2": {"on": True, "bri": 120, "xy": [0.6, 0.3]},
+                    "3": {"on": False}},
+            ESP_B: {"1": {"on": True, "bri": 120, "xy": [0.6, 0.3]}, "2": {"on": False}}})
+        self.assertEqual(self.lights["1"].state["bri"], 120)
+        self.assertEqual(self.lights["1"].state["colormode"], "xy")
+        self.assertFalse(self.lights["12"].state["on"])
+
+    def test_get_light_state_no_io(self):
+        self.lights["40"].state.update({"on": True, "bri": 77})
+        state = virtual.get_light_state(self.lights["40"])
+        self.assertEqual(state["bri"], 77)
+        self.assertNotIn("mode", state)
+
+    def test_open_stream_suppresses_rest_until_closed(self):
+        sock = FakeSocket()
+        stream = virtual.open_stream([self.lights["40"], self.lights["1"]])
+        stream._sock = sock
+        self.assertEqual(stream.devices, [ESP_A, ESP_B])
+        self.assertTrue(virtual.is_streaming(ESP_A))
+        self.assertTrue(stream.set_colour("40", (10, 20, 30)))
+        self.assertFalse(stream.set_colour("41", (1, 1, 1)))   # not in this stream
+        self.assertEqual(stream.send(1.0), 2)
+        virtual.set_light(self.lights["41"], {"on": True})   # members on streaming ESPs
+        self.timer.fire()
+        self.assertEqual(self.calls, [])
+        stream.close()
+        stream.close()   # twice is harmless
+        self.assertFalse(virtual.is_streaming(ESP_A))
+        self.assertEqual(virtual.streaming_devices(), [])
+        virtual.set_light(self.lights["41"], {"on": True})
+        self.timer.fire()
+        self.assertEqual(len(self.calls), 2)
+
+    def test_open_stream_without_virtual_lights(self):
+        self.assertIsNone(virtual.open_stream([self.lights["1"]]))
+
+    def test_current_command(self):
+        self.assertEqual(virtual.current_command({"on": False, "bri": 5}), {"on": False, "transitiontime": 0})
+        self.assertEqual(virtual.current_command({"on": True, "bri": 5, "colormode": "ct", "ct": 300, "xy": [0, 0]}),
+                         {"on": True, "transitiontime": 0, "bri": 5, "ct": 300})
+        self.assertEqual(virtual.current_command({"on": True, "bri": 5, "colormode": "xy", "xy": [0.2, 0.3]}),
+                         {"on": True, "transitiontime": 0, "bri": 5, "xy": [0.2, 0.3]})
+
+    def test_flash_sends_white_then_restores(self):
+        sent = []
+        self.lights["40"].state.update({"on": True, "bri": 50, "colormode": "xy", "xy": [0.6, 0.3]})
+        with patch.object(virtual, "_http_put", lambda d, p: sent.append((d, p))),                 patch.object(virtual.time, "sleep", lambda s: None):
+            virtual.flash(self.lights["40"]).join(2)
+        self.assertEqual(len(sent), 4)   # white to 2 ESPs, then back to 2 ESPs
+        self.assertEqual(sent[0][1]["1"]["bri"], 254)
+        self.assertEqual(sent[2][1]["1"], {"on": True, "transitiontime": 0, "bri": 50, "xy": [0.6, 0.3]})
+
+    def test_test_refused_while_streaming(self):
+        stream = virtual.open_stream([self.lights["40"]])
+        try:
+            self.assertIn("stream", virtual.test_busy_reason([self.lights["41"]]))
+        finally:
+            stream.close()
+        self.assertIsNone(virtual.test_busy_reason([self.lights["41"]]))
 
 
 if __name__ == "__main__":
