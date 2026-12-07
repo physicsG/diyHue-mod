@@ -18,7 +18,7 @@ def syncWithLights(off_if_unreachable): #update Hue Bridge lights states
                 if reflection_enabled():
                     continue
             for protocol in protocols:
-                if "lights.protocols." + protocol_name == protocol.__name__ and protocol_name not in ["mqtt", "flex", "mi_box", "dummy"]:
+                if "lights.protocols." + protocol_name == protocol.__name__ and protocol_name not in ["mqtt", "flex", "mi_box", "dummy", "virtual"]:
                     try:
                         logging.debug("fetch " + light.name)
                         newState = protocol.get_light_state(light)

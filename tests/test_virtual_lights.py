@@ -274,9 +274,9 @@ class RestCoalescerTest(unittest.TestCase):
         self.lights = setup_lights()
         self.calls = []
         self.timer = FakeTimer()
-        self.streaming = False
+        self.streaming = set()
         self.co = vl.RestCoalescer(lambda device, payload: self.calls.append((device, payload)),
-                                   timer=self.timer, is_streaming=lambda: self.streaming)
+                                   timer=self.timer, is_streaming=lambda device: device in self.streaming)
 
     def members(self, *ids):
         return [self.lights[i] for i in ids]
@@ -318,18 +318,24 @@ class RestCoalescerTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
 
     def test_suppressed_while_streaming(self):
-        self.streaming = True
+        self.streaming = {ESP_A, ESP_B}
         self.assertEqual(self.co.submit(self.members("1", "11"), {"on": True}), 0)
         self.assertEqual(self.timer.timers, [])
         self.assertEqual(self.co.flush(), {})
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.co.suppressed, 1)
+        self.assertEqual(self.co.suppressed, 2)
+
+    def test_suppressed_only_on_streaming_device(self):
+        self.streaming = {ESP_A}
+        self.assertEqual(self.co.submit(self.members("1", "11"), {"on": True}), 1)
+        self.timer.fire()
+        self.assertEqual(self.calls, [(ESP_B, {"1": {"on": True}})])
 
     def test_stream_starting_before_flush_drops_batch(self):
-        self.co.submit(self.members("1"), {"on": True})
-        self.streaming = True
+        self.co.submit(self.members("1", "11"), {"on": True})
+        self.streaming = {ESP_A}
         self.timer.fire()
-        self.assertEqual(self.calls, [])
+        self.assertEqual([d for d, _ in self.calls], [ESP_B])
 
     def test_unsupported_members_skipped(self):
         self.assertEqual(self.co.submit(self.members("30"), {"on": True}), 0)

@@ -381,9 +381,9 @@ class RestCoalescer(object):
     seconds and the timer's ``flush`` sends one ``http(device, payload)`` per
     device, with payload ``{"<light_nr>": {...}}`` as native_multi.set_light
     sends it. A group command that reaches ten virtual lights separately
-    therefore becomes one call per device. While ``is_streaming()`` is true
-    nothing is sent and the pending changes are dropped (the stream owns the
-    lights).
+    therefore becomes one call per device. While ``is_streaming(device)`` is
+    true nothing is sent to that device and its changes are dropped (the
+    entertainment stream owns it).
 
     ``http(device, payload)`` and ``timer(delay, fn)`` (returning an object
     with ``start()``) are injectable for tests.
@@ -393,7 +393,7 @@ class RestCoalescer(object):
         self.http = http
         self.timer = timer or _thread_timer
         self.delay = delay
-        self.is_streaming = is_streaming or (lambda: False)
+        self.is_streaming = is_streaming or (lambda device: False)
         self.on_error = on_error
         self._lock = threading.Lock()
         self._pending = {}       # device -> {rest key: state}
@@ -406,9 +406,6 @@ class RestCoalescer(object):
         state = forward_state(state)
         if not state:
             return 0
-        if self.is_streaming():
-            self.suppressed += 1
-            return 0
         queued = 0
         with self._lock:
             for info in members:
@@ -416,6 +413,9 @@ class RestCoalescer(object):
                 if handler is None or handler.check(info):
                     continue
                 device = handler.device_key(info)
+                if self.is_streaming(device):
+                    self.suppressed += 1
+                    continue
                 slot = self._pending.setdefault(device, {}).setdefault(handler.rest_key(info), {})
                 slot.update(json.loads(json.dumps(state)))   # a private copy (xy lists)
                 queued += 1
@@ -431,13 +431,11 @@ class RestCoalescer(object):
         with self._lock:
             pending, self._pending = self._pending, {}
             self._armed = False
-        if not pending:
-            return {}
-        if self.is_streaming():
-            self.suppressed += 1
-            return {}
         sent = {}
         for device in sorted(pending):
+            if self.is_streaming(device):   # a stream started meanwhile
+                self.suppressed += 1
+                continue
             payload = pending[device]
             try:
                 self.http(device, payload)
